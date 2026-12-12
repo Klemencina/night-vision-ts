@@ -967,15 +967,13 @@ class NightVision {
                 ev.emitSpec('chart', 'update-layout', opt)
                 break
             case 'data':
-                // TODO: update cursor if it's ahead of the last candle
-                // (needs to track the new last)
                 const range = this.range
                 this.scan.calcIndexOffsets()
                 if (range) {
                     this.hub.updateRange(range, opt.changes)
                 }
                 this.meta.calcOhlcMap()
-                ev.emitSpec('chart', 'update-layout', opt)
+                ev.emitSpec('chart', 'update-layout', { ...opt, refreshCursor: true })
                 break
             case 'full':
                 this.hub.init(this._data)

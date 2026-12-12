@@ -42,6 +42,7 @@ draw(ctx) {
     const layout = $core.layout
     const data = $core.data // Full dataset
     const view = $core.view // Visible view
+    if (!$core.dataSubset.length) return
 
     drawBaseline(ctx, layout)
 
@@ -82,12 +83,13 @@ draw(ctx) {
     ctx.fill()
 
     let rightMost = $core.dataSubset.slice(-1)[0][0]
-    if ($core.cursor.ti > rightMost) return
+    const selected = $core.cursor.getValue($core.paneId, $core.id)
+    if ($core.cursor.ti > rightMost || !selected) return
 
-    drawVertical(ctx, layout) 
+    drawVertical(ctx, layout, selected[1])
 
     // Draw selection circle
-    drawSelectionCircle(ctx, layout);
+    drawSelectionCircle(ctx, layout, selected[1])
 
 }
 
@@ -111,7 +113,7 @@ drawBaseline(ctx, layout) {
 }
 
 // Draw vertical line with value 
-drawVertical(ctx, layout) {
+drawVertical(ctx, layout, selectedValue) {
     if (mode === 'select' && $core.cursor.visible) {
         // Draw vertical line
         ctx.strokeStyle = $props.colorSelect
@@ -122,7 +124,6 @@ drawVertical(ctx, layout) {
         ctx.stroke()
 
         // Display value panel
-        const selectedValue = $core.cursor.values[0][0][1]
         const valueText = selectedValue.toFixed(2)
 
         ctx.font = FONT
@@ -146,10 +147,8 @@ drawVertical(ctx, layout) {
 }
 
 // Draw a circle around the selected price point
-drawSelectionCircle(ctx, layout) {
+drawSelectionCircle(ctx, layout, selectedValue) {
     if (mode === 'select' && $core.cursor.visible) {
-
-        let selectedValue = $core.cursor.values[0][0][1];
 
         const circleRadius = 8; // Radius of the circle
         const circleStrokeWidth = 2; // Stroke width of the circle

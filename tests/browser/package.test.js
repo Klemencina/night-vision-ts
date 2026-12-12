@@ -112,7 +112,7 @@ async function checkSma(page) {
     assert.ok(Math.abs(result.actual - result.expected) < 1e-8, JSON.stringify(result))
 }
 
-test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, async t => {
+async function createSyncPair(t, { indexBased = true, offsets = [0, 30, 50, 90, 147, 500], config = {} } = {}) {
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: 1 })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
@@ -121,18 +121,18 @@ test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, 
         assert.deepEqual(errors, [])
     })
     await page.goto(origin)
-    await page.evaluate(async () => {
+    await page.evaluate(async ({ indexBased, offsets, config }) => {
         const { NightVision } = await import('night-vision-ts')
         const epoch = 1704067200000
         const rows = offsets => offsets.map((seconds, i) => [epoch + seconds * 1000, 100 + i, 110 + i, 90 + i, 103 + i])
-        const sourceRows = rows([0, 30, 50, 90, 147, 500])
+        const sourceRows = rows(offsets)
         const peerRows = rows([10, 20, 40, 60, 90, 120, 155])
         const candle = data => ({ type: 'Candles', data })
         const create = (id, panes) => {
             const target = document.createElement('div')
             document.getElementById('chart').append(target)
             return new NightVision(target, {
-                id, width: 680, height: 250, indexBased: true, colors: { cross: '#ff00ff' },
+                id, width: 680, height: 250, indexBased, config, colors: { cross: '#ff00ff' },
                 data: { panes: panes.map(overlays => ({ overlays })) }
             })
         }
@@ -141,9 +141,11 @@ test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, 
         await Promise.all([source.setSeries(sourceRows), peer.setSeries(peerRows)])
 
         const sourceTimes = []
+        const rowTimes = []
         const peerTimes = []
-        source.events.on('sync:$cursor-update', ({ timestampMs }) => {
+        source.events.on('sync:$cursor-update', ({ timestampMs, values }) => {
             sourceTimes.push(timestampMs)
+            rowTimes.push(values?.[0]?.[0]?.[0] ?? null)
             peer.setCrosshairAtTime(timestampMs)
         })
         peer.events.on('sync:$cursor-update', ({ timestampMs }) => {
@@ -162,16 +164,26 @@ test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, 
             }
             return [...counts.keys()].filter(x => counts[x] > height / 4)
         })
-        window.syncPair = { epoch, rows, source, peer, sourceTimes, peerTimes, guides }
-    })
+        window.syncPair = { epoch, rows, source, peer, sourceTimes, rowTimes, peerTimes, guides }
+    }, { indexBased, offsets, config })
 
-    const hover = async index => {
-        const [x, y] = await page.evaluate(index => {
+    // The grid attaches its pointer handlers asynchronously after setSeries rebuilds it.
+    await page.waitForFunction(() => document.querySelector('#source .nvjs-grid canvas')?.style.touchAction === 'none')
+    const hover = async ti => {
+        const [x, y] = await page.evaluate(ti => {
             const { source } = window.syncPair
             const bounds = document.querySelector('#source .nvjs-grid canvas').getBoundingClientRect()
-            return [bounds.x + Math.ceil(source.layout.main.time2x(index)) + 1, bounds.y + 40]
-        }, index)
+            return [bounds.x + Math.ceil(source.layout.main.time2x(ti)) + 1, bounds.y + 40]
+        }, ti)
         await page.mouse.move(x, y)
+        return [x, y]
+    }
+    const expectSelection = async time => {
+        const selection = await page.evaluate(() => {
+            const { sourceTimes, rowTimes } = window.syncPair
+            return { timestampMs: sourceTimes.at(-1), rowTime: rowTimes.at(-1) }
+        })
+        assert.deepEqual(selection, { timestampMs: time, rowTime: time })
     }
     const expectGuide = async ti => {
         try {
@@ -190,7 +202,13 @@ test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, 
         }
     }
 
-    const { range, epoch } = await page.evaluate(() => ({ range: [...window.syncPair.peer.range], epoch: window.syncPair.epoch }))
+    const epoch = await page.evaluate(() => window.syncPair.epoch)
+    return { page, epoch, hover, expectGuide, expectSelection }
+}
+
+test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, async t => {
+    const { page, epoch, hover, expectGuide } = await createSyncPair(t)
+    const range = await page.evaluate(() => [...window.syncPair.peer.range])
     await hover(3)
     await expectGuide(4)
     assert.deepEqual(await page.evaluate(() => [...window.syncPair.peer.range]), range)
@@ -301,6 +319,121 @@ test('syncs the hovered timestamp across irregular charts', { timeout: 60000 }, 
     await moveTimeCursor(epoch + 70000)
     assert.equal(await page.evaluate(() => window.syncPair.sourceTimes.at(-1)), epoch + 100000)
     await expectGuide(epoch + 100000)
+})
+
+test('keeps the final irregular candle selected when the nearest grid line is beyond it', async t => {
+    const { epoch, hover, expectSelection, expectGuide } = await createSyncPair(t, {
+        indexBased: false, offsets: [0, 60, 155]
+    })
+    await hover(epoch + 155000)
+    await expectSelection(epoch + 155000)
+    await expectGuide(epoch + 155000)
+})
+
+test('selects the same index after fractional scrolling and a vertical mouse move', async t => {
+    const { page, epoch, hover, expectSelection } = await createSyncPair(t)
+    const [x, y] = await hover(3)
+    await expectSelection(epoch + 90000)
+    await page.evaluate(async () => {
+        const { source } = window.syncPair
+        source.events.emit('range-changed', source.range.map(index => index + 1.2))
+        await new Promise(requestAnimationFrame)
+    })
+    await expectSelection(epoch + 147000)
+    await page.mouse.move(x, y + 1)
+    await expectSelection(epoch + 147000)
+})
+
+test('updates the selected row alongside the timestamp during a locked pan', async t => {
+    const { page, epoch, hover, expectSelection } = await createSyncPair(t, {
+        indexBased: false, offsets: [0, 60, 120, 180]
+    })
+    const [x, y] = await hover(epoch + 60000)
+    await expectSelection(epoch + 60000)
+    const lockedX = await page.evaluate(() => window.syncPair.source.cursor.x)
+    await page.evaluate(async () => {
+        const { source } = window.syncPair
+        source.events.emit('cursor-locked', true)
+        source.events.emit('range-changed', source.range.map(time => time + 60000))
+        await new Promise(requestAnimationFrame)
+    })
+    await expectSelection(epoch + 120000)
+    await page.mouse.move(x, y + 1)
+    assert.equal(await page.evaluate(() => window.syncPair.source.cursor.x), lockedX)
+    await expectSelection(epoch + 120000)
+})
+
+test('refreshes and clears the peer guide when the source changes under a stationary pointer', async t => {
+    const { page, epoch, hover, expectSelection, expectGuide } = await createSyncPair(t)
+    await hover(3)
+    await expectGuide(4)
+    await page.evaluate(async () => {
+        const { source, rows } = window.syncPair
+        await source.setSeries(rows([0, 30, 50, 120, 147, 500]), { resetRange: false })
+    })
+    await expectSelection(epoch + 120000)
+    await expectGuide(5)
+    await page.evaluate(() => window.syncPair.source.setSeries([]))
+    await expectSelection(null)
+    await expectGuide(null)
+})
+
+test('ignores offscreen neighbors when selecting a time-based candle', async t => {
+    const { page, epoch, hover, expectSelection } = await createSyncPair(t, {
+        indexBased: false, offsets: [0, 10, 100]
+    })
+    await page.evaluate(async () => {
+        const { source, epoch } = window.syncPair
+        source.range = [epoch + 20000, epoch + 120000]
+        await new Promise(requestAnimationFrame)
+    })
+    await hover(epoch + 30000)
+    await expectSelection(epoch + 100000)
+    await page.evaluate(async () => {
+        const { source, epoch } = window.syncPair
+        source.events.emit('range-changed', [epoch + 20000, epoch + 80000])
+        await new Promise(requestAnimationFrame)
+    })
+    await expectSelection(null)
+})
+
+test('keeps delayed snapping and live data refreshes silent after a programmatic range change', async t => {
+    const { page, epoch, hover, expectSelection } = await createSyncPair(t, { config: { QUANTIZE_AFTER: 30 } })
+    await hover(3)
+    await expectSelection(epoch + 90000)
+    await page.evaluate(() => {
+        const { source } = window.syncPair
+        source.range = source.range.map(index => index + 1.2)
+        source.update('data')
+    })
+    await page.waitForFunction(() => {
+        const { source } = window.syncPair
+        return source.cursor.ti === 4 && source.cursor.x === source.layout.main.time2x(4)
+    })
+    const result = await page.evaluate(async () => {
+        const { source, sourceTimes, rows } = window.syncPair
+        await source.updateCandle(rows([510])[0])
+        await new Promise(requestAnimationFrame)
+        return { sourceTimes, selected: source.cursor.getValue(0, 0)[0] }
+    })
+    assert.deepEqual(result, { sourceTimes: [epoch + 90000], selected: epoch + 147000 })
+})
+
+test('refreshes the legend after pointer leave without restoring the peer guide', async t => {
+    const { page, epoch, hover, expectGuide } = await createSyncPair(t)
+    await hover(3)
+    await expectGuide(4)
+    await page.mouse.move(1000, 650)
+    await expectGuide(null)
+    const result = await page.evaluate(async () => {
+        const { source, sourceTimes, epoch } = window.syncPair
+        await source.updateCandle([epoch + 500000, 110, 125, 100, 123])
+        await new Promise(requestAnimationFrame)
+        const values = document.querySelectorAll('#source .nvjs-ll-value')
+        return { sourceTimes, close: Number(values[3]?.textContent) }
+    })
+    assert.deepEqual(result, { sourceTimes: [epoch + 90000, null], close: 123 })
+    await expectGuide(null)
 })
 
 for (const format of ['esm', 'umd']) {

@@ -74,6 +74,23 @@ describe('Utils TypeScript Migration', () => {
             expect(Utils.nearestTs(0, [[-Infinity], [Infinity]])).toEqual([-1, null])
         })
 
+        it('excludes the extra drawing rows on either side of the visible time range', () => {
+            const data = [[0], [10, 1], [10, 2], [20], [30]]
+            expect(Utils.nearestTs(2, data, [1, 20])).toEqual([1, data[1]])
+            expect(Utils.nearestTs(29, data, [10, 29])).toEqual([3, data[3]])
+            expect(Utils.nearestTs(15, data, [10, 20])).toEqual([1, data[1]])
+            expect(Utils.nearestTs(15, data, [11, 19])).toEqual([-1, null])
+            expect(Utils.nearestTs(15, data, [])).toEqual([-1, null])
+        })
+
+        it('rounds fractional index positions relative to the overlay offset', () => {
+            const data = [[10], [20], [30]]
+            expect(Utils.nearestTsIb(9, data, 8)).toEqual([1, data[1]])
+            expect(Utils.nearestTsIb(9.18, data, 8)).toEqual([1, data[1]])
+            expect(Utils.nearestTsIb(9.8, data, 8)).toEqual([2, data[2]])
+            expect(Utils.nearestTsIb(11, data, 8)).toEqual([3, null])
+        })
+
         it('includes exact bounds and duplicate timestamps with the correct source index', () => {
             const data = [[0, 1], [10, 2], [10, 3], [20, 4]]
 

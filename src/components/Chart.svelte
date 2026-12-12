@@ -78,7 +78,7 @@
         emit: false,
         updateHash: false,
         content: false,
-        rangeCursor: null
+        refreshCursor: null
     }
 
     scan.calcIndexOffsets()
@@ -137,7 +137,8 @@
         // Set layout immediately so chart shows even if loadScripts hangs/fails
         scan.updatePanesHash()
         layout = new Layout(chartProps, hub, meta)
-        if (initCursorValues()) {
+        if (layout.main) {
+            refreshSelection(false)
             update({ layout: false }, false)
         }
 
@@ -148,7 +149,8 @@
             if (disposed) return
             scan.updatePanesHash()
             layout = new Layout(chartProps, hub, meta)
-            if (initCursorValues()) {
+            if (layout.main) {
+                refreshSelection(true)
                 update({ layout: false }, false)
             }
         } catch (e) {
@@ -157,22 +159,20 @@
         }
     }
 
-    function initCursorValues() {
-        if (!layout || !hub.mainOv) return
-        let data = hub.mainOv.dataSubset || hub.mainOv.data
-        if (!data || !data.length) return
-        let last = data[data.length - 1]
-        if (!last) return
+    // Keep the legend on the last visible candle while the pointer is away.
+    function selectLatestRow() {
+        const main = hub.mainOv
         if (layout.indexBased) {
-            let off = hub.mainOv.indexOffset ?? 0
-            let src = hub.mainOv.data || data
-            cursor.ti = off + Math.max(0, (src?.length || data.length) - 1)
+            const last = (main.indexOffset ?? 0) + main.data.length - 1
+            cursor.ti = Math.min(last, Math.floor(range[1]))
         } else {
-            cursor.ti = last[0]
+            cursor.ti = Utils.nearestTs(range[1], main.dataSubset, range)[1]?.[0]
+        }
+        if (!Number.isFinite(cursor.ti) || cursor.ti < range[0]) {
+            cursor.clearSelection()
+            return
         }
         cursor.xValues(hub, layout, chartProps)
-        cursor.yValues(layout)
-        return true
     }
 
     function onCursorChanged($cursor, emit = true) {
@@ -190,39 +190,33 @@
                 })
             }
         }
-        if (emit) emitCursorUpdate($cursor)
+        updateCursorEvent($cursor, emit)
         update({ layout: false, cursorOnly: true }, emit)
     }
 
-    function emitCursorUpdate($cursor, changedOnly = false) {
+    function updateCursorEvent($cursor, emit, changedOnly = false) {
         const timestamp = getCursorTimestamp()
         if (changedOnly && timestamp === lastCursorTimestamp) return
         lastCursorTimestamp = timestamp
-        events.emit('$cursor-update', Utils.makeCursorEvent($cursor, cursor, layout, timestamp))
-    }
-
-    function emitCursorAfterRangeChange() {
-        const { x, y, gridId, mode, visible } = cursor
-        emitCursorUpdate({ x, y, gridId, mode, visible }, true)
+        if (emit) events.emit('$cursor-update', Utils.makeCursorEvent($cursor, cursor, layout, timestamp))
     }
 
     function getCursorTimestamp() {
         const grid = layout?.main
-        if (!grid || cursor.visible === false || cursor.mode === 'explore' || !Number.isFinite(cursor.x)) {
-            return null
-        }
-        if (layout.indexBased) return Number.isFinite(cursor.time) ? cursor.time : null
-
         const main = hub.mainOv
         const data = main?.data
-        if (!data?.length) return null
-        // The cursor and candle positions can round to adjacent pixel columns.
-        if (cursor.x < grid.time2x(data[0][0]) - 1 || cursor.x > grid.time2x(data.at(-1)[0]) + 1) {
+        const x = cursor.pointerX
+        if (!grid || !data?.length || cursor.visible === false || cursor.mode === 'explore' || !Number.isFinite(x)) {
             return null
         }
-        const time = cursor.locked && !meta.scrollLock
-            ? Utils.nearestTs(grid.x2ti(cursor.x), main.dataSubset || data)[1]?.[0]
-            : cursor.getValue(hub.chart?.id, main.id)?.[0]
+        // Test the pointer before snapping. Candle centers and mouse events can round to adjacent pixels.
+        if (!layout.indexBased) {
+            const first = Math.floor(grid.time2x(data[0][0]))
+            const last = Math.ceil(grid.time2x(data.at(-1)[0]))
+            if (x < first - 1 || x > last + 1) return null
+        }
+
+        const time = cursor.getValue(hub.chart.id, main.id)?.[0]
         return Number.isFinite(time) ? time : null
     }
 
@@ -240,37 +234,24 @@
         rangeUpdate($range)
         hub.updateRange(range)
         update({ rangeChanged: true }, emit)
-        let Q = props.config.QUANTIZE_AFTER
-        if (!cursor.locked && Q) Utils.afterAll(storage, () => quantizeCursor(emit), Q)
     }
 
-    function updateRangeCursor(emit) {
-        if (!layout?.main) return
-        if (cursor.locked) {
-            if (cursor.x !== undefined) {
-                cursor.ti = layout.main.x2ti(cursor.x)
-                if (!layout.indexBased) {
-                    cursor.time = interval ? Math.round(cursor.ti / interval) * interval : cursor.ti
-                } else {
-                    const mainOv = hub.mainOv
-                    const off = mainOv?.indexOffset ?? 0
-                    const idx = Math.floor(cursor.ti - off) + 1
-                    const src = mainOv?.data || mainOv?.dataSubset
-                    cursor.time = src?.[idx]?.[0]
-                }
-            }
+    function refreshSelection(emit, delay = 0) {
+        if (cursor.mode === 'explore') return
+        if (!layout?.main || !hub.mainOv?.data?.length) {
+            cursor.clearSelection()
+        } else if (cursor.pointerX === undefined) {
+            selectLatestRow()
         } else {
-            cursor.xValues(hub, layout, chartProps)
-            cursor.yValues(layout)
+            cursor.refresh(hub, layout, chartProps, !delay)
+            if (!cursor.locked && delay) Utils.afterAll(storage, () => {
+                if (disposed || cursor.locked) return
+                refreshSelection(emit)
+                update({ layout: false, cursorOnly: true }, emit)
+            }, delay)
         }
-        if (emit) emitCursorAfterRangeChange()
-    }
-
-    function quantizeCursor(emit) {
-        if (disposed || !layout?.main) return
-        cursor.xSync(hub, layout, chartProps, cursor)
-        if (emit) emitCursorAfterRangeChange()
-        update({ layout: false, cursorOnly: true })
+        const { x, y, gridId, mode, visible } = cursor
+        updateCursorEvent({ x, y, gridId, mode, visible }, emit, true)
     }
 
     function update(opt = {}, emit = true) {
@@ -281,7 +262,9 @@
         pendingUpdate.emit = pendingUpdate.emit || emit
         pendingUpdate.updateHash = pendingUpdate.updateHash || !!opt.updateHash
         pendingUpdate.content = pendingUpdate.content || opt.cursorOnly !== true
-        if (opt.rangeChanged) pendingUpdate.rangeCursor = emit
+        // A data refresh in the same frame must respect a silent range setter.
+        if (opt.rangeChanged) pendingUpdate.refreshCursor = { emit, delay: props.config.QUANTIZE_AFTER }
+        if (opt.refreshCursor) pendingUpdate.refreshCursor ??= { emit }
 
         if (opt.immediate) {
             if (updateRaf != null) {
@@ -300,8 +283,8 @@
     function flushUpdate() {
         updateRaf = null
         if (disposed) return
-        let { layout: needsLayout, emit, updateHash, content, rangeCursor } = pendingUpdate
-        pendingUpdate = { layout: false, emit: false, updateHash: false, content: false, rangeCursor: null }
+        let { layout: needsLayout, emit, updateHash, content, refreshCursor } = pendingUpdate
+        pendingUpdate = { layout: false, emit: false, updateHash: false, content: false, refreshCursor: null }
 
         // Emit a global event (hook)
         if (emit) events.emit('$chart-pre-update')
@@ -323,7 +306,7 @@
             const remake = scan.panesChanged()
             if (remake) scan.updatePanesHash()
             layout = new Layout(chartProps, hub, meta)
-            if (rangeCursor !== null) updateRangeCursor(rangeCursor)
+            if (refreshCursor) refreshSelection(refreshCursor.emit, refreshCursor.delay)
             events.emit('update-pane', layout) // Update all panes
             events.emitSpec('botbar', 'update-bb', layout)
             if (remake) events.emit('remake-grid')
@@ -347,7 +330,7 @@
         // Overlay constructors can capture props and register metadata.
         meta.init(props)
         meta.restore()
-        update({ immediate: true })
+        update({ immediate: true, refreshCursor: opt.resetRange })
         events.emit('remake-grid')
         events.emit('update-legend')
     }
@@ -382,7 +365,7 @@
         }
         if (disposed) return
         scan.updatePanesHash()
-        update({ immediate: true })
+        update({ immediate: true, refreshCursor: true })
         events.emit('remake-grid')
     }
 

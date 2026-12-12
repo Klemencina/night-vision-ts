@@ -25,8 +25,6 @@ interface Grid {
 
 interface Layout {
     main: {
-        startx: number
-        pxStep: number
         time2x: (t: number) => number
         x2ti: (x: number) => number
     }
@@ -57,6 +55,7 @@ interface Hub {
 
 interface Props {
     interval: number
+    range: number[]
 }
 
 interface CursorUpdate {
@@ -69,6 +68,8 @@ interface CursorUpdate {
 
 export default class Cursor {
     meta: CursorMeta
+    // Keep the pointer position independent of the pixel used to draw the crosshair.
+    pointerX?: number
     x?: number
     y?: number
     ti?: number
@@ -90,61 +91,53 @@ export default class Cursor {
             return this
         }
 
-        let prevT = this.ti
+        const prevX = this.x
+        Object.assign(this, update)
 
-        Object.assign(this, update) // Merge the update
-        let start = layout.main.startx
-        let step = layout.main.pxStep
-
-        this.yValues(layout)
-
-        // If cursor is locked, we get x-coord from stored time
-        if (this.locked && !this.meta.scrollLock) {
-            this.x = layout.main.time2x(prevT!)  // + 1
+        if (this.locked && !this.meta.scrollLock && prevX !== undefined) {
+            // Projecting the same pixel through time2x again would round it a second time.
+            this.x = prevX
+            this.yValues(layout)
             return this
         }
 
-        // Quantize x-coordinate
-        this.x = Math.round((this.x! - start) / step) * step + start
-
-        // Precision
-        this.x = Math.floor(this.x - 1) + 0.5
-
-        return this.xValues(hub, layout, props)
-
+        this.pointerX = update.x ?? this.pointerX
+        return this.refresh(hub, layout, props)
     }
 
-    // Get nearest data values
+    // A locked drag keeps its screen position as the range moves underneath it.
+    refresh(hub: Hub, layout: Layout, props: Props, snap = true): this {
+        const locked = this.locked && !this.meta.scrollLock
+        if (locked) this.pointerX = this.x
+        const x = this.pointerX
+        if (x === undefined || !Number.isFinite(x)) return this.clearSelection()
+
+        const position = layout.main.x2ti(x)
+        if (!Number.isFinite(position)) return this.clearSelection()
+        this.ti = position
+        this.xValues(hub, layout, props)
+        this.yValues(layout)
+        if (locked) this.ti = position
+        else if (snap) this.x = layout.main.time2x(this.ti)
+        return this
+    }
+
     xValues(hub: Hub, layout: Layout, props: Props): this {
-
-        // Cursor time
-        // TODO: refine cursor t
-        if (!this.locked || this.meta.scrollLock) {
-            this.ti = layout.main.x2ti(this.x!)
-        }
-
-        let values: any[][] = []
-        let vi: [number, any] | undefined // [value, index]
-        for (var pane of hub.panes()) {
-            let arr: any[] = []
-            for (var i = 0; i < pane.overlays.length; i++) {
-                let ov = pane.overlays[i]
-                if (!layout.indexBased) {
-                    vi = Utils.nearestTs(this.ti!, ov.dataSubset as any) || ([] as any)
-                } else {
-                    let off = ov.indexOffset ?? 0
-                    vi = Utils.nearestTsIb(this.ti!, ov.data as any, off) || ([] as any)
-                }
-                if (ov.main) {
-                    this.time = vi![1] ? vi![1][0] : undefined
-                    //this.index = vi[0] // TODO: ?add index
-                }
-                arr.push(vi![1])
+        const ti = this.ti!
+        this.values = hub.panes().map(pane => pane.overlays.map(ov => {
+            if (layout.indexBased) {
+                return Utils.nearestTsIb(ti, ov.data || [], ov.indexOffset ?? 0)[1]
             }
-            values.push(arr)
-        }
-        this.values = values
+            return Utils.nearestTs(ti, ov.dataSubset || [], ov.main ? props.range : undefined)[1]
+        }))
         this.quantizeTime(hub, layout, props)
+        return this
+    }
+
+    clearSelection(): this {
+        this.values = []
+        this.ti = undefined
+        this.time = undefined
         return this
     }
 
@@ -164,30 +157,22 @@ export default class Cursor {
         }
     }
 
-    // Quantize time (by interval)
+    // The local time axis can show a grid step inside a gap between candles.
     quantizeTime(hub: Hub, layout: Layout, props: Props): void {
-
-        let id = hub.chart.id
-        let ovId = hub.mainOv.id
-
-        if (!this.values || !this.values[id]) return
-        let v = this.values[id][ovId]
-        if (!v) return
-        let r = Math.abs((v[0] - this.ti!) / props.interval)
-
-        if (r >= 0.5) {
-            // Outside the data range
-            // TODO: check on a higher timeframes (1W)
-            let n = Math.round(this.ti! / props.interval)
-            this.ti = n * props.interval
-        } else {
-            this.ti = v[0]
+        const selected = this.getValue(hub.chart.id, hub.mainOv.id)?.[0]
+        if (layout.indexBased) {
+            this.ti = Math.round(this.ti!)
+            this.time = selected
+            return
         }
 
-        if (!layout.indexBased) {
-            this.time = this.ti
+        const interval = props.interval
+        if (selected !== undefined && Math.abs(selected - this.ti!) < interval / 2) {
+            this.ti = selected
+        } else if (Number.isFinite(interval) && interval > 0) {
+            this.ti = Math.round(this.ti! / interval) * interval
         }
-
+        this.time = this.ti
     }
 
     // Copy of the same function from layoutFn.js
@@ -206,6 +191,7 @@ export default class Cursor {
     hide(): void {
         this.visible = false
         delete this.scales
+        delete this.pointerX
         delete this.x
         delete this.y
         if (!this.locked) delete this.ti

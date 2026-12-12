@@ -106,11 +106,18 @@ export default {
     },
 
     // Nearest value by time (in timeseries)
-    nearestTs(t: number, ts: TimeSeries): [number, number[] | null] {
+    nearestTs(t: number, ts: TimeSeries, range?: readonly number[]): [number, number[] | null] {
         if (!ts.length || !Number.isFinite(t)) return [-1, null]
+        // Drawing subsets include a neighbor beyond each edge of the viewport.
+        if (range) {
+            if (!(range[0] <= range[1])) return [-1, null]
+            t = Math.max(range[0], Math.min(t, range[1]))
+        }
         const next = lowerBound(ts, t)
-        const before = next > 0 ? Math.abs(t - ts[next - 1][0]) : Infinity
-        const after = next < ts.length ? Math.abs(ts[next][0] - t) : Infinity
+        const before = next > 0 && (!range || ts[next - 1][0] >= range[0])
+            ? Math.abs(t - ts[next - 1][0]) : Infinity
+        const after = next < ts.length && (!range || ts[next][0] <= range[1])
+            ? Math.abs(ts[next][0] - t) : Infinity
         if (!Number.isFinite(Math.min(before, after))) return [-1, null]
         if (before <= after) {
             // Keep the first row when timestamps repeat or distances tie.
@@ -122,7 +129,7 @@ export default {
 
     // Nearest value by index (in timeseries)
     nearestTsIb(i: number, ts: TimeSeries, offset: number): [number, number[] | null] {
-        let index = Math.floor(i - offset) + 1
+        let index = Math.round(i - offset)
         let val = ts[index] || null
         return [index, val]
     },
