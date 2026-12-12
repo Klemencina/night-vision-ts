@@ -3,7 +3,7 @@
 // <ds>Volume bars with delta ( = buyVol - sellVol)</ds>
 // Format: [<timestamp>, <buyVol>, <sellVol>, <total>, <delta>]
 
-[OVERLAY name=VolumeDelta, ctx=Canvas, verion=1.0.0]
+[OVERLAY name=VolumeDelta, ctx=Canvas, verion=1.0.0, redrawOnCursor=false]
 
 // Overlay props
 prop('colorVolUp', { type: 'color', def: '#41a37682' })
@@ -20,26 +20,15 @@ draw(ctx) {
     let bars = cnv.upVolbars.length ? cnv.upVolbars : cnv.dwVolbars
     if (!bars.length) return
 
-    drawCvPart(ctx, $lib.volumeBar, cnv.dwVolbars, 'colorVolDw')
-    drawCvPart(ctx, $lib.volumeBar, cnv.upVolbars, 'colorVolUp')
+    $lib.drawVolumeBars(ctx, cnv.dwVolbars, $props.colorVolDw, $core.layout.height)
+    $lib.drawVolumeBars(ctx, cnv.upVolbars, $props.colorVolUp, $core.layout.height)
 
     let dwDelta = makeDelta(cnv.dwVolbars)
     let upDelta = makeDelta(cnv.upVolbars)
 
-    drawCvPart(ctx, $lib.volumeBar, dwDelta, 'colorVolDeltaDw')
-    drawCvPart(ctx, $lib.volumeBar, upDelta, 'colorVolDeltaUp')
+    $lib.drawVolumeBars(ctx, dwDelta, $props.colorVolDeltaDw, $core.layout.height)
+    $lib.drawVolumeBars(ctx, upDelta, $props.colorVolDeltaUp, $core.layout.height)
 
-}
-
-// Draw candle part
-drawCvPart(ctx, f, arr, color) {
-    let layout = $core.layout
-    ctx.strokeStyle = $props[color]
-    ctx.beginPath()
-    for (var i = 0, n = arr.length; i < n; i++) {
-        f(ctx, arr[i], layout)
-    }
-    ctx.stroke()
 }
 
 makeDelta(bars) {

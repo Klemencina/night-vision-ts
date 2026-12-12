@@ -199,10 +199,7 @@ class DataHub {
                 s.uuid = s.uuid || Utils.uuid3()
             }
         }
-        if (exec) {
-            await Utils.pause(0) // Wait for init
-            await this.se.uploadAndExec()
-        }
+        if (exec) await this.se.uploadAndExec()
     }
 
     // Detect the main chart, define offcharts

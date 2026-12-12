@@ -12,7 +12,7 @@
 
     let chartId = untrack(() => props.id)
     let events = Events.instance(chartId)
-    let layout = $state(untrack(() => initialLayout))
+    let layout = $state.raw(untrack(() => initialLayout))
     let disposed = false
     let setupFrame = null
     let attachFrame = null
@@ -158,23 +158,23 @@
         const prefix = cacheablePrefix()
         if (!prefix) releaseCache()
 
-        ctx.clearRect(0, 0, layout.width, layout.height)
         let start = 0
-        if (prefix && cursorOnly && cacheMatches(prefix)) {
-            ctx.save()
-            ctx.setTransform(1, 0, 0, 1, 0, 0)
-            ctx.drawImage(cacheCanvas, 0, 0)
-            ctx.restore()
+        if (prefix && cursorOnly && cacheMatches()) {
+            restoreCache(prefix)
             start = prefix
+        } else {
+            ctx.clearRect(0, 0, layout.width, layout.height)
         }
         let cacheable = true
         for (let i = start; i < rr.layers.length; i++) {
             cacheable = drawLayer(rr.layers[i]) && cacheable
-            if (prefix && i + 1 === prefix) {
-                if (cacheable) captureCache(prefix)
-                else invalidateCache()
+            // Pans, zooms and ticks invalidate the bitmap on every frame.
+            // Save it only when the cursor starts moving over a stable view.
+            if (cursorOnly && prefix && i + 1 === prefix) {
+                if (cacheable) captureCache()
             }
         }
+        if (!cacheable) invalidateCache()
 
         // TODO: css thing didn't work, coz canvas draws
         // through the border somehow. See Pane.svelte
@@ -219,21 +219,57 @@
         return visibleData ? prefix : 0
     }
 
-    function cacheMatches(prefix) {
+    function cacheMatches() {
         if (!cacheCanvas || cachedLayers !== rr.layers || cachedLayout !== layout ||
             cacheCanvas.width !== canvas.width || cacheCanvas.height !== canvas.height ||
-            cachedStates.length !== prefix) return false
-        for (let i = 0; i < prefix; i++) {
+            cachedStates.length !== rr.layers.length) return false
+        for (let i = 0; i < rr.layers.length; i++) {
             const layer = rr.layers[i]
             const state = cachedStates[i]
             if (state.layer !== layer || state.draw !== layer.overlay.draw ||
                 state.display !== layer.display || state.opacity !== layer.opacity ||
-                state.show !== layer.show) return false
+                state.show !== layer.show || state.redrawOnCursor !== layer.redrawOnCursor) return false
         }
         return true
     }
 
-    function captureCache(prefix) {
+    // Erase the previous crosshair, peer guide and price lines. Copying these
+    // strips avoids moving a full HiDPI bitmap for every pointer event.
+    function restoreCache(prefix) {
+        const scale = ctx.getTransform().a
+        const pad = Math.ceil(scale / 2) + 1
+        const size = pad * 2 + 1
+        ctx.save()
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        if (id > 0) restoreRect(0, 0, canvas.width, size)
+        for (let i = prefix; i < rr.layers.length; i++) {
+            const lines = rr.layers[i].drawnLines
+            if (!lines) {
+                ctx.globalCompositeOperation = 'copy'
+                ctx.drawImage(cacheCanvas, 0, 0)
+                break
+            }
+            for (const x of lines.x) {
+                restoreRect(Math.floor(x * scale) - pad, 0, size, canvas.height)
+            }
+            for (const y of lines.y) {
+                restoreRect(0, Math.floor(y * scale) - pad, canvas.width, size)
+            }
+        }
+        ctx.restore()
+    }
+
+    function restoreRect(x, y, w, h) {
+        const left = Math.max(0, x)
+        const top = Math.max(0, y)
+        const width = Math.min(canvas.width, x + w) - left
+        const height = Math.min(canvas.height, y + h) - top
+        if (!(width > 0 && height > 0)) return
+        ctx.clearRect(left, top, width, height)
+        ctx.drawImage(cacheCanvas, left, top, width, height, left, top, width, height)
+    }
+
+    function captureCache() {
         if (!cacheCanvas) {
             cacheCanvas = document.createElement('canvas')
             cacheContext = cacheCanvas.getContext('2d')
@@ -244,15 +280,16 @@
         }
         if (cacheCanvas.width !== canvas.width) cacheCanvas.width = canvas.width
         if (cacheCanvas.height !== canvas.height) cacheCanvas.height = canvas.height
-        cacheContext.clearRect(0, 0, cacheCanvas.width, cacheCanvas.height)
+        cacheContext.globalCompositeOperation = 'copy'
         cacheContext.drawImage(canvas, 0, 0)
         cachedLayers = rr.layers
         cachedLayout = layout
-        cachedStates = rr.layers.slice(0, prefix).map(layer => ({
+        cachedStates = rr.layers.map(layer => ({
             layer,
             draw: layer.overlay.draw,
             display: layer.display,
             opacity: layer.opacity,
+            redrawOnCursor: layer.redrawOnCursor,
             show: layer.show
         }))
     }

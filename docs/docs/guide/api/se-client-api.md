@@ -17,7 +17,7 @@ Uploads all data into the Script Engine.
 - **Returns:** `Promise`
 - **Related:** [Indicator Scripts](/guide/navy-js/indicator-scripts.html)
 
-Updates data in the Script Engine. Sends two last candles, performs an update of overlays.
+Refreshes the chart and sends the last two candles to the Script Engine when indicators are active.
 
 When you are receiving new price data through live stream, you need to call this periodically:
 
@@ -35,7 +35,8 @@ async function update() {
 - **Returns:** `Promise`
 - **Related:** [Indicator Scripts](/guide/navy-js/indicator-scripts.html)
 
-Sends and executes all scripts in the Script Engine.
+Sends and executes all scripts in the Script Engine. If the chart has been processing ticks
+locally, the first indicator gets the full, up-to-date series before it runs.
 
 ## se.uploadAndExec()
 
@@ -43,7 +44,9 @@ Sends and executes all scripts in the Script Engine.
 - **Returns:** `Promise`
 - **Related:** [Indicator Scripts](/guide/navy-js/indicator-scripts.html)
 
-Performs `se.updateData()` and `se.execScripts()` together.
+Uploads the full series and runs the indicators. Charts without indicators keep the history
+on the main thread until an indicator needs it. You can still call `se.uploadData()` to
+send the full series explicitly.
 
 If you updated the main dataset and also have indicator scripts in your data structure it is necessary to call this function to update the scripts:
 

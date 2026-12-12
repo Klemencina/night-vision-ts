@@ -46,7 +46,40 @@ describe('indicator update responses', () => {
     })
 })
 
-describe('source removal', () => {
+describe('indicator history uploads', () => {
+    it('keeps candle updates local until an indicator needs the latest history', async () => {
+        const exec = vi.fn().mockResolvedValue({})
+        const update = vi.fn()
+        const client = new SeClient('deferred-history', {
+            ww: { onevent: vi.fn(), exec }, range: [0, 120000], update
+        })
+        const main = { data: [[0, 1], [60000, 2]] }
+        const scripts: { type: string }[] = []
+        const pane = { id: 0, uuid: 'main', scripts, overlays: [main] }
+        client.setRefs({ mainOv: main, panes: () => [pane], allOverlays: () => [main] }, { tf: 60000 })
+
+        await client.uploadAndExec()
+        expect(exec.mock.calls[0][1].dss.ohlcv).toEqual([])
+        exec.mockClear()
+        client.onEngineState({ scripts: 0 })
+        await client.uploadAndExec()
+        expect(exec).not.toHaveBeenCalled()
+        expect(update).toHaveBeenCalledWith('data', { updateHash: true })
+        main.data.push([120000, 3])
+        await client.updateData()
+        expect(exec).not.toHaveBeenCalled()
+        expect(update).toHaveBeenCalledWith('data', { changes: new Map([[main, 1]]) })
+
+        scripts.push({ type: 'SMA' })
+        await client.execScripts()
+        expect(exec.mock.calls).toEqual([
+            ['upload-data', { meta: { range: [0, 120000], tf: 60000 }, dss: { ohlcv: main.data } }],
+            ['exec-all-scripts', [{ id: 0, uuid: 'main', scripts }]]
+        ])
+        await client.updateData()
+        expect(exec).toHaveBeenLastCalledWith('update-data', { ohlcv: main.data.slice(-2) })
+    })
+
     it('clears worker OHLCV before executing the remaining scripts without a main overlay', async () => {
         const exec = vi.fn().mockResolvedValue(undefined)
         const client = new SeClient('empty-source', {

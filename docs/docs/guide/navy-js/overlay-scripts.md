@@ -201,14 +201,22 @@ yRange() {
 
 ![Legend](/legend.png)
 
-You can redefine this thing too! All you need is to return an array of `[value, color]` pairs:
+Return an array of `[value, color]` pairs from `legend(x)`.
 
 ```js
 // Code from Cloud.navy
 legend(x) => [[x[1], $props.color1], [x[2], $props.color2]]
 ```
 
-In some cases you'll want to redefine the legend completely. Well, we have a solution for that too:
+An optional third item adds a plain text label before the value. The built-in
+[Candles](https://github.com/Klemencina/night-vision-ts/blob/main/src/scripts/candles.navy)
+overlay uses labels so the chart can update the text without parsing HTML on each cursor move.
+
+```js
+legend(x) => [[x[4], $props.colorBodyUp, 'C']]
+```
+
+Use `legendHtml` for custom markup.
 
 ```js
 // x - data point  
@@ -219,8 +227,6 @@ legendHtml(x, prec, f) => `
     <span class="nvjs-ll-value">${f(x[1])}</span>
 `
 ```
-
-A good & complex example of `legendHtml` is [Candles](https://github.com/Klemencina/night-vision-ts/blob/main/src/scripts/candles.navy) overlay.
 
 ## Precision Samplers
 

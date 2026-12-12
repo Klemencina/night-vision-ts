@@ -4,7 +4,7 @@
 // <ds>Multiple splines</ds> 
 // Format: [<timestamp>, <line1>, <line2>, ...]
 
-[OVERLAY name=Splines, ctx=Canvas, version=1.0.0]
+[OVERLAY name=Splines, ctx=Canvas, version=1.0.0, redrawOnCursor=false]
 
 prop('lineWidth', { type: 'number', def: 1 })
 prop('widths', { type: 'Array', def: [] })
@@ -17,7 +17,13 @@ const COLORS = $props.colors.length ? $props.colors : [
 ]
 draw(ctx) {
 
-    let num = ($core.data[0] || []).length ?? 0
+    // A series can start after the first row. Count the value columns in view.
+    const data = $core.data
+    const view = $core.view
+    let num = 0
+    for (let row = view.i1; row <= view.i2; row++) {
+        num = Math.max(num, data[row].length - 1)
+    }
     for (var i = 0; i < num; i++) {
         let _i = i % COLORS.length
         ctx.strokeStyle = COLORS[_i]

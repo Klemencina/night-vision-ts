@@ -17,6 +17,7 @@ interface Tracker {
 }
 
 export default class Trackers extends Layer {
+    readonly drawnLines = { x: [] as number[], y: [] as number[] }
     zIndex: number
     ctxType: string
     hub: ReturnType<typeof DataHub.instance>
@@ -63,7 +64,7 @@ export default class Trackers extends Layer {
     }
 
     draw(ctx: CanvasRenderingContext2D) {
-
+        this.drawnLines.y.length = 0
         if (!this.layout) return
 
         // TODO: how to draw price line on non-main Scale?
@@ -87,6 +88,7 @@ export default class Trackers extends Layer {
             })
             if (!Number.isFinite(tracker.y)) continue
             if (tracker.line){
+                this.drawnLines.y.push(tracker.y)
                 priceLine(this.layout, ctx, tracker)
             }
 

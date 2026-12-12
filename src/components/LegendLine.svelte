@@ -265,7 +265,10 @@
                     {@html dynamicLegendHtml}
                 {:else if legend && data.length}
                     {#each legendValues || [] as v}
-                        <span class="nvjs-ll-value" style={`color: ${v[1]}`}>
+                        {#if v[2] != null}
+                            <span style:color={props.colors.text} style:margin-left="3px">{v[2]}</span>
+                        {/if}
+                        <span class="nvjs-ll-value" style:color={v[1]}>
                             {formatter(v[0])}
                         </span>
                     {/each}

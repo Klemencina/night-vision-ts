@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import Events from '../../src/core/events'
 import Crosshair from '../../src/core/primitives/crosshair'
 import Grid from '../../src/core/primitives/grid'
+import { fastSma } from '../../src/core/primitives/navyLib/helperFns'
+import avgVolume from '../../src/core/primitives/navyLib/avgVolume'
 import layoutCnv from '../../src/core/primitives/navyLib/layoutCnvFast'
 
 describe('pane layer subscriptions', () => {
@@ -63,5 +65,27 @@ describe('candle volume layout', () => {
         expect(layout.dwVolbars[0].h).toBe(0)
         expect(layout.upBodies[0]).toMatchObject({ o: 200, h: 180, l: 220, c: 190 })
         expect(layout.dwBodies[0]).toMatchObject({ o: 200, h: 180, l: 220, c: 210 })
+    })
+})
+
+describe('volume average', () => {
+    it('draws the same window and preceding point as the public SMA helper', () => {
+        const data = [1, 4, 7, 10, 4, 1, 7].map((volume, i) => [i * 60000, volume])
+        const view = { i1: 4, i2: 6 }
+        const points: number[][] = []
+        const ctx = {
+            beginPath() {},
+            lineTo(x: number, y: number) { points.push([x, y]) },
+            stroke() {}
+        } as CanvasRenderingContext2D
+        const core = {
+            data, view, dataSubset: data.slice(4), props: { config: { VOLSCALE: 0.5 } },
+            layout: { height: 100, ti2x: (t: number) => t / 60000 }
+        }
+        const props = { avgVolumeSMA: 3, colorAvgVol: '#ffffff' }
+        avgVolume(ctx, core, props, { volScale: 2 }, 1)
+        const sma = fastSma(data, 1, view.i1, view.i2, 3)
+        expect(sma).toEqual([[180000, 7], [240000, 7], [300000, 5], [360000, 4]])
+        expect(points).toEqual(sma.map(([time, value]) => [time / 60000, 100 - 2 * value]))
     })
 })

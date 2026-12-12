@@ -33,7 +33,7 @@ interface Core {
     }
 }
 
-interface CandleData {
+export interface CandleData {
     x: number
     w: number
     o: number
@@ -44,7 +44,7 @@ interface CandleData {
     src: number[]
 }
 
-interface VolumeData {
+export interface VolumeData {
     x1: number
     x2: number
     h: number

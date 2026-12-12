@@ -1,8 +1,6 @@
 
 // Collection of math function for overlay-API
 
-// Fast simple-moving-average calculation
-// without a buffer (using a virual "buffer")
 export function fastSma(
     data: number[][],
     di: number,
@@ -10,32 +8,29 @@ export function fastSma(
     iN: number,
     length: number
 ): number[][] {
-    let acc = 0 // Accumulator
-    let out: number[][] = [] // Output time-series
-    let counter = 0 // How many elements are in the "buffer"
-    let mult = 1 / length
-
-    // Starting with i0 - length position
-    let start = Math.max(i0 - length, 0)
-    for (var i = start; i <= iN; i++) {
-        acc += data[i][di]
-        counter++
-
-        // If there is an overflow, remove the first
-        // element from the "buffer"
-        if (counter > length) {
-            acc -= data[i - length][di]
-            counter--
-        }
-
-        // When the "buffer" hit target length,
-        // start to add values to the output TS
-        if (counter === length) {
-            out.push([data[i][0], acc * mult])
-        }
-    }
+    const out: number[][] = []
+    eachSma(data, di, i0, iN, length, (time, value) => out.push([time, value]))
     return out
+}
 
+// Draw a moving average without allocating a row per visible point.
+export function eachSma(
+    data: number[][],
+    di: number,
+    i0: number,
+    iN: number,
+    length: number,
+    visit: (time: number, value: number, index: number) => void
+): void {
+    if (!Number.isInteger(length) || length < 1) return
+    let acc = 0
+    const mult = 1 / length
+    const start = Math.max(i0 - length, 0)
+    for (let i = start; i <= iN; i++) {
+        acc += data[i][di]
+        if (i >= start + length) acc -= data[i - length][di]
+        if (i >= start + length - 1) visit(data[i][0], acc * mult, i)
+    }
 }
 
 // Return candle color depending on the direction

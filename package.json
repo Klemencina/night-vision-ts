@@ -13,6 +13,7 @@
     "build-cdn": "vite build --config vite.cdn.config.js",
     "preview": "vite preview",
     "test": "vitest run",
+    "bench:charts": "npm run build && node tests/perf/charts.js",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit",

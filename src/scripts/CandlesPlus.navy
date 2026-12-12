@@ -5,7 +5,7 @@
 // Format: [<timestamp>, <open>, <high>, <low>, <close>, <?volume>, <?color>]
 // <?color> :: Candle body color
 
-[OVERLAY name=CandlesPlus, ctx=Canvas, version=1.0.0]
+[OVERLAY name=CandlesPlus, ctx=Canvas, version=1.0.0, redrawOnCursor=false]
 
 // Define the props
 prop('colorBodyUp', { type: 'color', def: $core.colors.candleUp })
@@ -112,31 +112,19 @@ valueTracker(x) => {
     value: x[4] // close
 }
 
-// Define the OHLCV legend
-legendHtml(x, prec, f) {
-    let color1 = $core.colors.text
-    let v = $core.cursor.getValue($core.paneId, $core.id)
-    let sym = $props.currencySymbol
-    let color2 = v[4] >= v[1] ?
-        $props.colorBodyUp : $props.colorBodyDw
-    if ($props.coloringBodies && x[6]) {
-        color2 = x[6]
+// Return labelled values so the legend can update its existing text nodes.
+legend(x) {
+    if (!$core.cursor.getValue($core.paneId, $core.id)) return []
+    let color = $lib.candleColor($props, x)
+    if ($props.coloringBodies && x[6]) color = x[6]
+    let fields = [
+        [x[1], color, 'O'],
+        [x[2], color, 'H'],
+        [x[3], color, 'L'],
+        [x[4], color, 'C']
+    ]
+    if ($props.showVolume && $core.data.length && $core.data[0].length > 5) {
+        fields.push([$props.currencySymbol + $lib.formatCash(x[5]), color, 'V'])
     }
-    let fc = $lib.formatCash
-    return `
-    <span style="color: ${color2}">
-        <span style="margin-left: 3px;"></span>
-        <span style="color: ${color1}">O</span>
-        <span class="nvjs-ll-value">${f(x[1])}</span>
-        <span style="color: ${color1}">H</span>
-        <span class="nvjs-ll-value">${f(x[2])}</span>
-        <span style="color: ${color1}">L</span>
-        <span class="nvjs-ll-value">${f(x[3])}</span>
-        <span style="color: ${color1}">C</span>
-        <span class="nvjs-ll-value">${f(x[4])}</span>
-    `
-    + (($props.showVolume && $core.data.length && $core.data[0].length > 5) ? `
-        <span style="color: ${color1}">V</span>
-        <span class="nvjs-ll-value">${sym+fc(x[5])}</span>` : ``)
-    + `</span>`
-    }
+    return fields
+}

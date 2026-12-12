@@ -161,6 +161,7 @@ class NightVision {
             this.events = Events.instance(id)
             this.scriptHub = Scripts.instance(id)
             this.hub.init(this._data)
+            this.se.setRefs(this.hub, this.scan)
             this._scriptsReady = this.scriptHub.init(this._scripts.map(s => s.code))
             this._props.scriptsReady = this._scriptsReady
             // Mount may not run before destruction rejects the worker request.
@@ -188,8 +189,6 @@ class NightVision {
                     }
                 )
             }
-
-            this.se.setRefs(this.hub, this.scan)
         } catch (error) {
             this.destroy()
             throw error

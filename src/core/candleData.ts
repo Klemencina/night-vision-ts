@@ -19,15 +19,18 @@ export function copyCandle(row: Candle): number[] {
     if (!Array.isArray(row) || (row.length !== 5 && row.length !== 6)) {
         throw new TypeError('A candle must contain [timestamp, open, high, low, close, volume?]')
     }
-    const copy = Array.from(row)
-    if (!copy.every(value => typeof value === 'number' && Number.isFinite(value))) {
-        throw new TypeError('Candle values must be finite numbers')
+    const copy = row.length === 6
+        ? [row[0], row[1], row[2], row[3], row[4], row[5]]
+        : [row[0], row[1], row[2], row[3], row[4]]
+    for (let i = 0; i < copy.length; i++) {
+        if (!Number.isFinite(copy[i])) throw new TypeError('Candle values must be finite numbers')
     }
-    const [, open, high, low, close, volume] = copy
-    if (low > Math.min(open, close) || high < Math.max(open, close) || low > high) {
+    const high = copy[2]
+    const low = copy[3]
+    if (low > copy[1] || low > copy[4] || high < copy[1] || high < copy[4]) {
         throw new RangeError('Candle high and low must contain its open and close')
     }
-    if (volume !== undefined && volume < 0) {
+    if (copy.length === 6 && copy[5] < 0) {
         throw new RangeError('Candle volume cannot be negative')
     }
     return copy
@@ -35,13 +38,13 @@ export function copyCandle(row: Candle): number[] {
 
 export function copySeries(rows: readonly Candle[]): number[][] {
     if (!Array.isArray(rows)) throw new TypeError('Series must be an array of candles')
-    const copy: number[][] = []
-    for (const row of rows) {
-        const candle = copyCandle(row)
-        if (copy.length && candle[0] <= copy[copy.length - 1][0]) {
+    const copy = new Array<number[]>(rows.length)
+    for (let i = 0; i < rows.length; i++) {
+        const candle = copyCandle(rows[i])
+        if (i && candle[0] <= copy[i - 1][0]) {
             throw new RangeError('Series timestamps must be strictly increasing')
         }
-        copy.push(candle)
+        copy[i] = candle
     }
     return copy
 }

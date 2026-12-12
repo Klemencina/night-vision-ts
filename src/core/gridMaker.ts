@@ -1,5 +1,5 @@
 import Const from '../stuff/constants'
-import Utils from '../stuff/utils'
+import Utils, { lowerBound } from '../stuff/utils'
 
 import layoutFn from './layoutFn'
 import Scale from './gridScale'
@@ -244,38 +244,15 @@ function GridMaker(id: number, specs: Specs, mainGrid: LayoutSelf | null = null)
             // We should start outside of the screen to make marks
             // presistent. Good starting points: start of a month,
             // and start of a year
-            let fixOffset = realDt / DAY > 10
-            let fixOffset2 = realDt / MONTH > 10
             let i0 = view.i1
-            if (fixOffset2) {
-                i0 = findYearStart(view.i1)
-            } else if (fixOffset) {
-                i0 = findMonthStart(view.i1)
+            if (realDt > 10 * DAY) {
+                const start = new Date(view.src[i0][0])
+                if (realDt > 10 * MONTH) start.setUTCMonth(0, 1)
+                else start.setUTCDate(1)
+                // Include the preceding bar so the boundary has its usual rank.
+                i0 = Math.max(0, lowerBound(view.src, start.setUTCHours(0, 0, 0, 0)) - 1)
             }
-            for (var i = i0, n = view.i2; i <= n; i++) {
-                let p = view.src[i]
-                let prev = view.src[i - 1] || []
-                let prev_xs = self.xs![self.xs!.length - 1] || [0, []]
-                let ti = self.indexBased ? i : p[0]
-                let x = Math.floor((ti - range[0]) * r)
-
-                insertLine(prev, p, x, i)
-
-                // Filtering lines that are too near
-                let xs = self.xs![self.xs!.length - 1] || [0, []]
-
-                if (prev_xs === xs) continue
-
-                if (xs[1] - (prev_xs as any)[1] < self.tStep! * 0.8) {
-                    // prev_xs is a higher "rank" label
-                    if (xs[2] * xs[3] <= (prev_xs as any)[2] * (prev_xs as any)[3]) {
-                        self.xs!.pop()
-                    } else {
-                        // Otherwise
-                        self.xs!.splice(self.xs!.length - 2, 1)
-                    }
-                }
-            }
+            addTimeLines(i0, r)
 
             // TODO: fix grid extension for bigger timeframes
             if (!self.indexBased && timeFrame < WEEK && r > 0) {
@@ -294,51 +271,40 @@ function GridMaker(id: number, specs: Specs, mainGrid: LayoutSelf | null = null)
         }
     }
 
-    function findMonthStart(i1: number): number {
-        let m0 = Utils.getMonth(view.src[i1][0])
-        for (var i = i1 - 1; i >= 0; i--) {
-            let mi = Utils.getMonth(view.src[i][0])
-            if (mi !== m0) return i
-        }
-        return 0
-    }
-
-    function findYearStart(i1: number): number {
-        let y0 = Utils.getYear(view.src[i1][0])
-        for (var i = i1 - 1; i >= 0; i--) {
-            let yi = Utils.getYear(view.src[i][0])
-            if (yi !== y0) return i
-        }
-        return 0
-    }
-
-    function insertLine(prev: any[], p: any[], x: number, i: number): void {
-        let prevT = prev[0]
-        let t = p[0]
-
-        if (timeFrame < DAY) {
-            prevT += timezone * HOUR
-            t += timezone * HOUR
-        }
-        // TODO: take this block =========> (see below)
-        if ((prev[0] || timeFrame === YEAR) && Utils.getYear(t) !== Utils.getYear(prevT)) {
-            self.xs!.push([x, t, YEAR, 1]) // [px, time, rank]
-        } else if (prev[0] && Utils.getMonth(t) !== Utils.getMonth(prevT)) {
-            self.xs!.push([x, t, MONTH, 1])
-        }
-        // TODO: should be added if this day !== prev day
-        // And the same for 'botbar.js', TODO(*)
-        else if (Utils.dayStart(t) === t) {
-            // rank2 = 0 means lower priority
-            let r2 = Utils.getDay(t) === 13 ? 0 : 0.9
-            self.xs!.push([x, t, DAY, r2])
-        } else if (self.indexBased) {
-            let step = Math.max(1, Math.round(self.tStep! / timeFrame))
-            if (i % step === 0) {
-                self.xs!.push([x, t, timeFrame, 1])
+    function addTimeLines(first: number, r: number): void {
+        const lines = self.xs!
+        const step = self.tStep!
+        const stride = Math.max(1, Math.round(step / timeFrame))
+        const shift = timeFrame < DAY ? timezone * HOUR : 0
+        const left = range[0]
+        for (let i = first; i <= view.i2; i++) {
+            const time = view.src[i][0]
+            const previous = view.src[i - 1]?.[0]
+            const t = time + shift
+            const prev = previous + shift
+            let rank = timeFrame
+            let priority = 1
+            // Month and year can change only across a day boundary. Most intraday
+            // bars need neither a Date object nor a screen coordinate.
+            const newDay = Math.floor(t / DAY) !== Math.floor(prev / DAY)
+            if (newDay && (previous || timeFrame === YEAR) && Utils.getYear(t) !== Utils.getYear(prev)) {
+                rank = YEAR
+            } else if (newDay && previous && Utils.getMonth(t) !== Utils.getMonth(prev)) {
+                rank = MONTH
+            } else if (t % DAY === 0) {
+                rank = DAY
+                priority = Utils.getDay(t) === 13 ? 0 : 0.9
+            } else if (self.indexBased ? i % stride !== 0 : t % step !== 0) {
+                continue
             }
-        } else if (t % self.tStep! === 0) {
-            self.xs!.push([x, t, timeFrame, 1])
+
+            const last = lines[lines.length - 1]
+            if (t - (last?.[1] ?? 0) < step * 0.8) {
+                if (!last || rank * priority <= last[2] * last[3]) continue
+                lines.pop()
+            }
+            const x = Math.floor(((self.indexBased ? i : time) - left) * r)
+            lines.push([x, t, rank, priority])
         }
     }
 

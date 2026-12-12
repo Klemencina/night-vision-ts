@@ -212,6 +212,19 @@ export default {
     },
 
     pause(delay: number): Promise<void> {
+        // Let queued worker messages merge between batches of indicator history.
+        // A scheduler.yield() continuation can run ahead of those messages.
+        if (delay === 0 && typeof MessageChannel !== 'undefined') {
+            return new Promise(resolve => {
+                const { port1, port2 } = new MessageChannel()
+                port1.onmessage = () => {
+                    port1.close()
+                    port2.close()
+                    resolve()
+                }
+                port2.postMessage(null)
+            })
+        }
         return new Promise(rs => setTimeout(rs, delay))
     },
 

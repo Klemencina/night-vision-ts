@@ -4,6 +4,7 @@ import se, { mergeDeltas } from './script_engine'
 import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
+import { packRows, unpackRows } from './rowTransfer'
 
 // Storage of indicators & overlays
 ;(self as any).scriptLib = {}
@@ -81,6 +82,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             se.range = e.data.data.meta.range
             for (var id in e.data.data.dss) {
                 let data = e.data.data.dss[id]
+                if (id === 'ohlcv' && data?.values instanceof Float64Array) data = unpackRows(data)
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
@@ -112,8 +114,21 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
 se.send = (type: string, data: any, id?: string) => {
     id = id ?? Utils.uuid()
     switch (type) {
+        case 'overlay-data': {
+            const transfer: ArrayBuffer[] = []
+            const panes = data.map((pane: any) => ({
+                ...pane,
+                overlays: pane.overlays.map((overlay: any) => {
+                    const packed = packRows(overlay.data)
+                    if (!packed) return overlay
+                    transfer.push(packed.values.buffer)
+                    return { ...overlay, data: packed }
+                })
+            }))
+            self.postMessage({ type, id, data: panes }, { transfer })
+            break
+        }
         case 'data-uploaded':
-        case 'overlay-data':
         case 'overlay-update':
         case 'engine-state':
         case 'modify-overlay':

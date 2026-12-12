@@ -58,7 +58,9 @@
 
     let interval = $state(scan.detectInterval())
     let timeFrame = $state(scan.getTimeframe())
-    let range = $state(initialProps.initialRange || scan.defaultRange())
+    // The pointer mutates the shared range and explicitly schedules a chart update.
+    // Keep coordinate lookups out of Svelte's per-element tracking.
+    let range = $state.raw(initialProps.initialRange || scan.defaultRange())
     const cursor = new Cursor(meta)
     // Svelte does not track field mutations on class instances.
     let cursorRevision = $state(0)
@@ -66,7 +68,7 @@
     let ctx = new Context(initialProps) // For measuring text
     let chartRR = $state(0)
     let renderedPaneIds = ''
-    let layout = $state(null)
+    let layout = $state.raw(null)
 
     let updateRaf = null
     let initialization = Promise.resolve()

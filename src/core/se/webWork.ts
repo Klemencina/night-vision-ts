@@ -2,11 +2,12 @@
 
 import Utils from '../../stuff/utils'
 import ScriptWorker from './worker?worker&inline'
+import { packRows, unpackRows } from './rowTransfer'
 
 // Deep clone to unwrap any Proxy objects (Svelte 5 $state)
 function unwrapProxy(obj: unknown): unknown {
     if (obj === null || obj === undefined) return obj
-    if (typeof obj !== 'object') return obj
+    if (typeof obj !== 'object' || obj instanceof Float64Array) return obj
     if (Array.isArray(obj)) {
         return obj.map(item => unwrapProxy(item))
     }
@@ -68,6 +69,15 @@ class WebWork {
         if (!this.worker) {
             throw new Error(`Worker is not running; cannot execute "${msg.type}"`)
         }
+        if (msg.type === 'upload-data' && !txKeys) {
+            const data = msg.data as { dss?: { ohlcv?: unknown } }
+            const packed = packRows(data?.dss?.ohlcv)
+            if (packed) {
+                const upload = { ...data, dss: { ...data.dss, ohlcv: packed } }
+                this.worker.postMessage(unwrapProxy({ ...msg, data: upload }), [packed.values.buffer])
+                return
+            }
+        }
         const unwrappedMsg = unwrapProxy(msg) as Message
         if (txKeys) {
             let txObjs = txKeys.map(k => (unwrappedMsg.data as Record<string, unknown>)[k])
@@ -94,6 +104,15 @@ class WebWork {
                 task.resolve(e.data.data)
             }
         } else {
+            if (e.data?.type === 'overlay-data') {
+                for (const pane of e.data.data) {
+                    for (const overlay of pane.overlays) {
+                        if (overlay.data?.values instanceof Float64Array) {
+                            overlay.data = unpackRows(overlay.data)
+                        }
+                    }
+                }
+            }
             this.onevent(e)
         }
     }

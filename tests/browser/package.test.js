@@ -1698,3 +1698,504 @@ for (const format of ['esm', 'umd']) {
         )
     }
 }
+
+async function openChartPage(t, deviceScaleFactor = 1) {
+    const page = await browser.newPage({ deviceScaleFactor })
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => {
+        if (message.text().includes('draw error')) errors.push(message.text())
+    })
+    t.after(async () => {
+        await page.close()
+        assert.deepEqual(errors, [])
+    })
+    await page.goto(origin)
+    await page.waitForFunction(() => !!window.createChart)
+    return page
+}
+
+test('reuses candle and indicator pixels only while the view is unchanged', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const draws = { Candles: 0, Spline: 0 }
+        let spline
+        chart.events.emitSpec('grid-0', 'run-grid-task', {
+            handler(layers) {
+                for (const layer of layers) {
+                    const type = layer.ovSrc?.type
+                    if (!(type in draws)) continue
+                    if (type === 'Spline') spline = layer
+                    const draw = layer.overlay.draw
+                    layer.overlay.draw = ctx => {
+                        draws[type]++
+                        draw(ctx)
+                    }
+                }
+            }
+        })
+        const move = async x => {
+            chart.cursor = { gridId: 0, visible: true, x, y: 120 }
+            chart.update('layout', { immediate: true, layout: false, cursorOnly: true })
+            await Promise.resolve()
+        }
+        const values = () =>
+            document.querySelector('.nvjs-ll-data').querySelectorAll('.nvjs-ll-value')
+        await move(125)
+        const first = window.chartPixels()
+        const node = values()[0]
+        const open = node.textContent
+        await move(410)
+        const second = window.chartPixels()
+        const warm = { ...draws }
+        const labels = [...values()].map(value => value.previousElementSibling.textContent)
+        const legendChanged =
+            values()[0] === node &&
+            node.textContent !== open &&
+            Number(node.textContent) === chart.cursor.values[0][0][1]
+        chart.update('layout', { immediate: true, layout: false })
+        const identical = second === window.chartPixels()
+        await move(420)
+        chart.range = chart.range.map(value => value - 600000)
+        await move(440)
+        const afterPan = { ...draws }
+        await move(460)
+        await move(480)
+        const afterMoves = { ...draws }
+        const last = chart.hub.mainOv.data.at(-1)
+        await chart.updateCandle([last[0], 101, 135, 95, 120, 4000])
+        await move(500)
+        const afterData = { ...draws }
+        // A cursor-dependent overlay must keep drawing even after the cache warms up.
+        spline.redrawOnCursor = true
+        await move(520)
+        await move(540)
+        chart.destroy()
+        return {
+            warm,
+            moved: first !== second,
+            legendChanged,
+            labels,
+            identical,
+            afterPan,
+            afterMoves,
+            afterData,
+            draws
+        }
+    })
+    assert.deepEqual(result.warm, { Candles: 1, Spline: 1 })
+    assert.equal(result.moved, true)
+    assert.equal(result.identical, true)
+    assert.equal(result.legendChanged, true)
+    assert.deepEqual(result.labels, ['O', 'H', 'L', 'C', 'V'])
+    for (const key of ['Candles', 'Spline']) {
+        assert.equal(result.afterPan[key], 4)
+        assert.equal(result.afterMoves[key], 5)
+        assert.ok(result.afterData[key] > result.afterMoves[key])
+        assert.equal(result.draws[key], result.afterData[key] + 2)
+    }
+})
+
+test('caches the idle range tool and refreshes measurements across gaps', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = window.sampleRows()
+        for (const row of data.slice(50)) row[0] += 3 * 60000
+        const overlays = [
+            { type: 'Candles', data },
+            { type: 'RangeTool', data: [], settings: { zIndex: 1000 } }
+        ]
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            data: { panes: [{ overlays }] }
+        })
+        await chart.setSeries(data)
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        chart.range = [data[30][0], data[70][0]]
+        chart.update('layout', { immediate: true })
+        let draws = 0
+        chart.events.emitSpec('grid-0', 'run-grid-task', {
+            handler(layers) {
+                const tool = layers.find(layer => layer.ovSrc?.type === 'RangeTool')
+                const draw = tool.overlay.draw
+                tool.overlay.draw = ctx => {
+                    draws++
+                    draw(ctx)
+                }
+            }
+        })
+        const ctx = document.querySelector('.nvjs-grid canvas').getContext('2d')
+        const fillText = ctx.fillText.bind(ctx)
+        let label
+        ctx.fillText = (text, ...args) => {
+            if (text.includes(' bars,')) label = text
+            fillText(text, ...args)
+        }
+        function pointer(name, index, y, shiftKey = false) {
+            const x = chart.layout.main.time2x(data[index][0]) + 0.5
+            chart.cursor = { gridId: 0, visible: true, x, y }
+            chart.events.emitSpec('grid-0', 'propagate', {
+                name,
+                event: { layerX: x, layerY: y, shiftKey, preventDefault() {} }
+            })
+            chart.update('layout', { immediate: true, layout: false, cursorOnly: true })
+        }
+        pointer('mousemove', 37, 220)
+        pointer('mousemove', 55, 120)
+        const idleDraws = draws
+        const idle = window.chartPixels()
+        pointer('mousedown', 55, 120, true)
+        pointer('mousemove', 47, 270)
+        const moving = label
+        pointer('mousedown', 45, 320)
+        const finished = label
+        pointer('mousemove', 55, 120)
+        const measured = window.chartPixels() !== idle
+        pointer('mousedown', 55, 120)
+        pointer('mousemove', 55, 120)
+        const cleared = window.chartPixels() === idle
+        chart.destroy()
+        return { idleDraws, moving, finished, measured, cleared }
+    })
+    assert.deepEqual(result, {
+        idleDraws: 1,
+        moving: '9 bars, 11m',
+        finished: '11 bars, 13m',
+        measured: true,
+        cleared: true
+    })
+})
+
+test('loads current history when adding an indicator after local candle updates', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(2048)
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            data: { panes: [{ overlays: [{ type: 'Candles', data: [] }] }] }
+        })
+        window.chart = chart
+        await chart.setSeries(rows)
+        const add = () => chart.addIndicator(0, { type: 'SMA', props: { length: 5 } })
+        const last = rows.at(-1)[0]
+        await chart.updateCandle([last, 100, 120, 90, 109, 20])
+        await chart.updateCandle([last + 60000, 110, 125, 105, 121, 21])
+        const id = await add()
+        const verify = () => {
+            const output = window.indicator().data
+            return (
+                Array.isArray(output) &&
+                Array.isArray(output[500]) &&
+                output[500][1] === rows.slice(496, 501).reduce((sum, row) => sum + row[4], 0) / 5 &&
+                output.length === chart.hub.mainOv.data.length &&
+                output.at(-1)[0] === chart.hub.mainOv.data.at(-1)[0] &&
+                Math.abs(output.at(-1)[1] - window.expectedSma()) < 1e-8
+            )
+        }
+        const added = verify()
+        await chart.removeIndicator(0, id)
+        const removed = !window.indicator()
+        await chart.updateCandle([last + 60000, 120, 155, 110, 141, 23])
+        await add()
+        const readded = verify()
+        chart.destroy()
+        return { added, removed, readded }
+    })
+    assert.deepEqual(result, { added: true, removed: true, readded: true })
+})
+
+test('the first indicator includes a tick sent during its history upload', async t => {
+    const page = await openChartPage(t)
+    const averages = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const results = []
+        for (const action of ['execScripts', 'uploadAndExec']) {
+            const chart = new NightVision('chart', {
+                width: 900,
+                height: 500,
+                data: { panes: [{ overlays: [{ type: 'Candles', data: [] }] }] }
+            })
+            const data = Array.from({ length: 2048 }, (_, i) =>
+                [1704067200000 + i * 60000, 100, 150, 90, 100, 150]
+            )
+            await chart.setSeries(data)
+            chart.hub.panes()[0].scripts.push({
+                type: 'SMA', uuid: 'first-sma', props: { length: 5 }, settings: {}
+            })
+            const calculation = chart.se[action]()
+            chart.hub.mainOv.data.at(-1)[4] = 125
+            await Promise.all([calculation, chart.se.updateData()])
+            const output = chart.hub.allOverlays().find(overlay => overlay.prod === 'first-sma')
+            results.push(output.data.at(-1)[1])
+            chart.destroy()
+        }
+        return results
+    })
+    assert.deepEqual(averages, [105, 105])
+})
+
+test('the worker combines rapid indicator edits during a history calculation', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        window.createChart()
+        const chart = window.chart
+        const data = window.sampleRows(50000)
+        await chart.setSeries(data)
+        const id = window.indicator().prod
+        const lengths = [6, 7, 8, 9, 10, 11, 12]
+        let runs = 0
+        chart.ww.worker.addEventListener('message', ({ data }) => {
+            if (data.type === 'engine-state' && data.data.running) runs++
+        })
+        await Promise.all(lengths.map(length => chart.se.updateScriptProps({ [id]: { length } })))
+        const length = lengths.at(-1)
+        const expected = data.slice(-length).reduce((sum, row) => sum + row[4], 0) / length
+        const actual = window.indicator().data.at(-1)[1]
+        chart.destroy()
+        return { runs, edits: lengths.length, actual, expected }
+    })
+    assert.ok(result.runs > 0 && result.runs < result.edits, JSON.stringify(result))
+    assert.ok(Math.abs(result.actual - result.expected) < 1e-8, JSON.stringify(result))
+})
+
+test('dense translucent candles keep gaps and color at double pixel density', async t => {
+    const page = await openChartPage(t, 2)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = Array.from({ length: 2400 }, (_, i) => {
+            const gaps = Math.max(0, Math.floor((i - 1500) / 71))
+            const time = 1704067200000 + (i + gaps) * 60000
+            const open = 100 + (i % 7 === 0 ? 12 : 0)
+            const close = open + (i % 3) - 1
+            return [time, open, open + 2, open - 2, close, i % 53]
+        })
+        const props = { colorBodyUp: '#029b3388', colorBodyDw: '#9b20209f', showAvgVolume: false }
+        const chart = new NightVision('chart', {
+            width: 540,
+            height: 300,
+            data: { panes: [{ overlays: [{ type: 'Candles', data, props }] }] }
+        })
+        await chart.setSeries(data)
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        let candles
+        chart.events.emitSpec('grid-0', 'run-grid-task', {
+            handler: layers => {
+                candles = layers.find(layer => layer.ovSrc?.type === 'Candles')
+            }
+        })
+        const { lib, $core, $props } = candles.env
+        const ctx = document.querySelector('.nvjs-grid canvas').getContext('2d')
+        const pixels = (draw, opacity) => {
+            ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+            ctx.save()
+            ctx.globalAlpha = opacity
+            draw(ctx)
+            ctx.restore()
+            return ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data
+        }
+        // The public primitives draw every bar separately in the original order.
+        const drawAll = ctx => {
+            const parts = lib.layoutCnv($core)
+            for (const [part, draw, color] of [
+                ['Wicks', lib.candleWick, 'colorWick'],
+                ['Bodies', lib.candleBody, 'colorBody'],
+                ['Volbars', lib.volumeBar, 'colorVol']
+            ]) {
+                for (const dir of ['Dw', 'Up']) {
+                    ctx.beginPath()
+                    ctx.lineWidth = 1
+                    ctx.strokeStyle = $props[color + dir]
+                    for (const bar of parts[dir.toLowerCase() + part]) draw(ctx, bar, $core.layout)
+                    ctx.stroke()
+                }
+            }
+        }
+        function matches(start, end, opacity) {
+            chart.range = [data[start][0], data[end][0]]
+            chart.update('layout', { immediate: true })
+            const reference = pixels(drawAll, opacity)
+            const actual = pixels(candles.overlay.draw, opacity)
+            return reference.some(channel => channel > 0) &&
+                actual.every((channel, i) => channel === reference[i])
+        }
+        const continuous = matches(15, 1500, 1)
+        const gaps = matches(0, 2399, 1)
+        const translucent = matches(0, 2399, 0.73)
+        chart.destroy()
+        return { continuous, gaps, translucent }
+    })
+    assert.deepEqual(result, { continuous: true, gaps: true, translucent: true })
+})
+
+test('Splines draws series that start after the first row and skips absent columns', async t => {
+    const page = await openChartPage(t)
+    const strokes = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = window.sampleRows()
+        const lines = data.map(([t], i) => i >= 40 && i <= 50 ? [t, 105, 110] : [t, 105])
+        const overlays = [{ type: 'Candles', data }, { type: 'Splines', data: lines }]
+        const chart = new NightVision('chart', {
+            width: 900, height: 500, data: { panes: [{ overlays }] }
+        })
+        await chart.setSeries(data)
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        let splines
+        chart.events.emitSpec('grid-0', 'run-grid-task', {
+            handler(layers) {
+                splines = layers.find(layer => layer.ovSrc?.type === 'Splines')
+            }
+        })
+        const count = (start, end) => {
+            chart.range = [data[start][0], data[end][0]]
+            chart.update('layout', { immediate: true })
+            const paths = []
+            let points = 0
+            splines.overlay.draw({
+                beginPath() { points = 0 },
+                lineTo(x, y) { if (Number.isFinite(y)) points++ },
+                stroke() { paths.push(points) }
+            })
+            return paths
+        }
+        const results = [count(30, 60), count(5, 35)]
+        chart.destroy()
+        return results
+    })
+    assert.deepEqual(strokes, [[33, 11], [33]])
+})
+
+test('Bollinger Bands draw only the visible rows and their neighbors', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = window.sampleRows(2048)
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            data: { panes: [{ overlays: [{ type: 'Candles', data }] }] }
+        })
+        await chart.addIndicator(0, { type: 'BB', props: { length: 20 } })
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        chart.range = [data[1000][0], data[1049][0]]
+        chart.update('layout', { immediate: true })
+        let band
+        chart.events.emitSpec('grid-0', 'run-grid-task', {
+            handler: layers => {
+                band = layers.find(layer => layer.ovSrc?.type === 'Band')
+            }
+        })
+        const { view, layout } = band.env.$core
+        const strokes = []
+        let vertices = 0
+        band.overlay.draw({
+            beginPath() {
+                vertices = 0
+            },
+            lineTo(x) {
+                if (x < -2 * layout.pxStep || x > layout.width + 2 * layout.pxStep) {
+                    throw Error('Band projected a row outside the view')
+                }
+                vertices++
+            },
+            fill() {},
+            stroke() {
+                strokes.push(vertices)
+            }
+        })
+        chart.destroy()
+        return { strokes, visible: view.i2 - view.i1 + 1 }
+    })
+    assert.deepEqual(result.strokes, [result.visible, result.visible, result.visible])
+})
+
+for (const density of [1.25, 2]) {
+    test(`moving and hiding crosshairs leaves no trails at ${density}× density`, async t => {
+        const page = await openChartPage(t, density)
+        const result = await page.evaluate(async () => {
+            const { NightVision } = await import('night-vision-ts')
+            const data = window.sampleRows()
+            const chart = new NightVision('chart', {
+                width: 650,
+                height: 440,
+                colors: { cross: '#ff00ff90' },
+                data: {
+                    panes: [
+                        { overlays: [{ type: 'Candles', data }] },
+                        { overlays: [{ type: 'Candles', data }] }
+                    ]
+                }
+            })
+            await chart.setSeries(data)
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            chart.range = [data[10][0], data[65][0]]
+            const grids = [...document.querySelectorAll('.nvjs-grid canvas')]
+            let clippedAtEdge = false
+            for (const canvas of grids) {
+                const ctx = canvas.getContext('2d')
+                const drawImage = ctx.drawImage.bind(ctx)
+                ctx.drawImage = (source, ...args) => {
+                    if (args.length === 8) {
+                        const [x, y, w, h] = args
+                        if (x < 0 || y < 0 || x + w > source.width || y + h > source.height) {
+                            throw new Error('Cache copy extends beyond the source canvas')
+                        }
+                        if (x === 0 && w < source.width) clippedAtEdge = true
+                    }
+                    drawImage(source, ...args)
+                }
+            }
+            const flush = () =>
+                chart.update('layout', { immediate: true, layout: false, cursorOnly: true })
+            let draws = 0
+            chart.events.emitSpec('grid-0', 'run-grid-task', {
+                handler(layers) {
+                    const candles = layers.find(layer => layer.ovSrc?.type === 'Candles')
+                    const draw = candles.overlay.draw
+                    candles.overlay.draw = ctx => {
+                        draws++
+                        draw(ctx)
+                    }
+                }
+            })
+            const matchesFreshDraw = () => {
+                const expected = grids.map(canvas => canvas.toDataURL())
+                // Invalidate both caches and draw every layer again. Keep the same
+                // snapshot step because WebKit rasterizes differently without it.
+                const before = draws
+                document.dispatchEvent(new Event('visibilitychange'))
+                flush()
+                return draws === before + 1 &&
+                    grids.every((canvas, i) => expected[i] === canvas.toDataURL())
+            }
+            const move = () => {
+                for (let i = 0; i < 30; i++) {
+                    chart.cursor = {
+                        gridId: i % 2,
+                        visible: true,
+                        x: i === 3 ? 0.25 : i * 19 + 0.25,
+                        y: (i * 13) % 97 + 0.75
+                    }
+                    chart.setCrosshairAtTime(data[65 - i][0])
+                    flush()
+                }
+            }
+            move()
+            const moving = matchesFreshDraw()
+            move()
+            chart.cursor = { visible: false }
+            chart.setCrosshairAtTime(null)
+            flush()
+            const hidden = matchesFreshDraw()
+            chart.destroy()
+            return { grids: grids.length, moving, hidden, clippedAtEdge }
+        })
+        assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
+    })
+}

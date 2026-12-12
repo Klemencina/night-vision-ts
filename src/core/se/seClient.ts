@@ -1,6 +1,6 @@
 // Client-side api for Script Engine. Emits/listens to se events
 
-import type { Overlay } from '../dataHub'
+import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
 interface Chart {
@@ -26,6 +26,8 @@ class SeClient {
     hub: any
     scan: any
     state: any
+    private deferredUpload = false
+    private uploadsInFlight = 0
 
     constructor(id: string, chart: Chart) {
         this.chart = chart
@@ -52,6 +54,10 @@ class SeClient {
     }
 
     async uploadData(): Promise<void> {
+        await this.sendData(false)
+    }
+
+    private async sendData(defer: boolean): Promise<void> {
         if (!this.hub) return
         const ohlcv = this.hub.mainOv?.data || []
         let range: any
@@ -70,11 +76,17 @@ class SeClient {
                 range = [main[0][0], main[main.length - 1][0]]
             }
         }
-        if (this.ww) {
+        if (!this.ww) return
+        this.uploadsInFlight++
+        try {
             await this.ww.exec('upload-data', {
                 meta: { range, tf: this.scan.tf },
-                dss: { ohlcv }
+                // Clear any previous worker history when the last indicator is removed.
+                dss: { ohlcv: defer ? [] : ohlcv }
             })
+            this.deferredUpload = defer
+        } finally {
+            this.uploadsInFlight--
         }
     }
 
@@ -83,6 +95,12 @@ class SeClient {
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
         const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
+        // The worker has already received a snapshot once an upload starts.
+        // Queue ticks behind it even before the acknowledgement arrives.
+        if (this.deferredUpload && !this.uploadsInFlight) {
+            this.chart.update('data', { changes })
+            return
+        }
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
@@ -96,18 +114,28 @@ class SeClient {
     }
 
     async execScripts(): Promise<void> {
-        let list = this.hub.panes().map((x: any) => ({
+        const list = this.hub.panes().map((x: Pane) => ({
             id: x.id,
             uuid: x.uuid,
             scripts: x.scripts
         }))
         if (this.ww) {
+            // Direct execScripts() calls can add an indicator after local-only ticks.
+            if (this.deferredUpload && list.some((pane: Pane) => pane.scripts?.length)) {
+                await this.uploadData()
+            }
             await this.ww.exec('exec-all-scripts', list)
         }
     }
 
     async uploadAndExec(): Promise<void> {
-        await this.uploadData()
+        const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
+        if (!hasScripts && this.deferredUpload && !this.uploadsInFlight && this.state?.scripts === 0) {
+            // An empty worker would send the same empty overlay list again.
+            this.onOverlayData([])
+            return
+        }
+        await this.sendData(!hasScripts)
         await this.execScripts()
     }
 

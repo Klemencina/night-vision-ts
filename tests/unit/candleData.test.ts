@@ -25,6 +25,7 @@ describe('candle input', () => {
             [NaN, 1, 2, 0, 1],
             [0, '1', 2, 0, 1],
             [0, 1, 2, 0, undefined],
+            [0, 1, 2, 0, 1, undefined],
             new Array(5)
         ].map(row => ({ row }))
     )('rejects malformed or non-finite input $row', ({ row }) => {

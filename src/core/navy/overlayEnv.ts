@@ -15,6 +15,7 @@ import Keys from '../input/keys'
 import Candle from '../primitives/navyLib/candle'
 import candleBody from '../primitives/navyLib/candleBody'
 import candleWick from '../primitives/navyLib/candleWick'
+import { drawPriceBars, drawVolumeBars } from '../primitives/navyLib/drawCandles'
 import volumeBar from '../primitives/navyLib/volumeBar'
 import Volbar from '../primitives/navyLib/volbar'
 import layoutCnv from '../primitives/navyLib/layoutCnvFast'
@@ -97,6 +98,7 @@ export default class OverlayEnv {
         this.lib = {
             Candle, Volbar, layoutCnv, formatCash,
             candleBody, candleWick, volumeBar,
+            drawPriceBars, drawVolumeBars,
             fastSma, avgVolume, candleColor, 
             roundRect, rescaleFont, drawArrow, 
             TrendLine, Segment, Pin,

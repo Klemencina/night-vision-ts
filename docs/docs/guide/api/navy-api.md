@@ -38,6 +38,11 @@ destroy() {
 
 Main drawing call handler. Provides a context of the overlay's renderer. This function will be called every time a chart data or view is updated.
 
+If drawing is independent of the cursor, set `redrawOnCursor=false` in the
+`[OVERLAY ...]` tag. The renderer can then reuse the layer's pixels while the
+cursor moves. Changes to data, layout or visibility invalidate the cache.
+Custom overlays redraw on cursor moves by default.
+
 ::: tip
 This handler should be optimized if you want to get a great chart performance. Keep in mind, that in a real charting app it will be called at least 200-300 times per second. There are some tips how to make it faster:
 - Use `for (var i = 0; ...)` loop instead of `for (var x of ...)` or `arr.forEach(...)` when iterating through big arrays.
@@ -151,9 +156,9 @@ for (var i = view.i1, n = view.i2; i <= n; i++) {
     - `x`: `object` Data point selected by cursor, e.g. `[<timestamp>, <x1>, <x2>]`
     - `prec`: `number` Pre-calculated data precision
 - **Returns** `array`
-    Array of `[value, color]` pairs.
+    Array of `[value, color]` pairs or `[value, color, label]` entries.
 
-Defines legend as `[value, color]` pairs. [More Info](/guide/navy-js/overlay-scripts.html#custom-legend).
+The chart displays each optional label before its value. [More Info](/guide/navy-js/overlay-scripts.html#custom-legend).
 To hide the legend line return `null`. 
 
 ## legendHtml(x, prec, formatter)

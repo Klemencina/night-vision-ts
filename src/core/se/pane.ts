@@ -42,9 +42,16 @@ export default class Pane {
         const scriptLib = (self as any).scriptLib
         for (var k in scriptLib?.prefabs || {}) {
             lib[k] = ((type: string) => {
+                // Most indicators write to the same overlay on every bar.
+                let previousId: string | undefined
+                let previousOverlay: any
                 return (v: any, specs: OverlaySpecs | string, _id?: string) => {
                     const id = _id ?? (typeof specs === 'string' ? specs : undefined)
                     if (!id) throw new Error('Missing id for overlay')
+                    if (id === previousId) {
+                        this.addNewValue(previousOverlay, v)
+                        return
+                    }
                     let name = u.get_fn_id(type, id)
                     if (!this.name2ov[name]) {
                         let pane = this.paneMap[uuid]
@@ -53,8 +60,9 @@ export default class Pane {
                             pane, name, type, typeof specs === 'string' ? {} : specs
                         )
                     }
-                    let ov = this.name2ov[name]
-                    this.addNewValue(ov, v)
+                    previousId = id
+                    previousOverlay = this.name2ov[name]
+                    this.addNewValue(previousOverlay, v)
                 }
             })(k)
         }

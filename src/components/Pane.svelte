@@ -17,7 +17,7 @@ let events = Events.instance(chartId)
 let lsb = $state(null)  // left sidebar ref
 let rsb = $state(null)  // right sidebar ref
 let grid = $state(null) // grid ref
-let layout = $state(untrack(() => initialLayout))
+let layout = $state.raw(untrack(() => initialLayout))
 
 let leftSb = $derived(Utils.getScalesBySide(0, layout))
 let rightSb = $derived(Utils.getScalesBySide(1, layout))

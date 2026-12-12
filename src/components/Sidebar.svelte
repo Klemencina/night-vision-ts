@@ -62,7 +62,7 @@
     background: ${props.colors.back};
     height: ${layout.height}px;
 `)
-    let scale = $state(null)
+    let scale = $state.raw(null)
 
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context

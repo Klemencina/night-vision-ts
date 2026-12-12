@@ -13,6 +13,7 @@ const HPX = Const.HPX
 let nextEventId = 0
 
 export default class Crosshair extends Layer {
+    readonly drawnLines = { x: [] as number[], y: [] as number[] }
     private eventId = `crosshair-${++nextEventId}`
     private readonly hub: ReturnType<typeof DataHub.instance>
     events: ReturnType<typeof Events.instance>
@@ -55,7 +56,8 @@ export default class Crosshair extends Layer {
     }
 
     draw(ctx: CanvasRenderingContext2D) {
-
+        const { x, y } = this.drawnLines
+        x.length = y.length = 0
         if (!this.layout) return
 
         const cursor = this.props!.cursor
@@ -70,15 +72,18 @@ export default class Crosshair extends Layer {
         ctx.setLineDash([5])
 
         if (localVisible && cursor.gridId === this.layout.id) {
+            y.push(cursor.y + HPX)
             ctx.moveTo(0, cursor.y + HPX)
             ctx.lineTo(this.layout.width + HPX, cursor.y + HPX)
         }
 
         if (localVisible) {
+            x.push(cursor.x)
             ctx.moveTo(cursor.x, 0)
             ctx.lineTo(cursor.x, this.layout.height)
         }
         if (peerX !== null && (!localVisible || peerX !== cursor.x)) {
+            x.push(peerX)
             ctx.moveTo(peerX, 0)
             ctx.lineTo(peerX, this.layout.height)
         }

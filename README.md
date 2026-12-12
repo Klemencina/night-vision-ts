@@ -193,6 +193,43 @@ pixels, worker-calculated SMA values, live updates, resizing, and chart destruct
 and recreation. Temporary package files, the server, and the browser are cleaned
 up when the run ends. No GitHub Actions setup is required.
 
+## Chart benchmarks
+
+`npm run bench:charts` builds the production bundle and measures panning,
+zooming, cursor moves and live candle revisions in Chromium. It runs both time
+and index charts with 100,000 candles, 5,000 visible and a 20-period SMA.
+
+To compare two revisions, save the first build before editing the code.
+
+```sh
+npm run build
+cp dist/night-vision.umd.cjs /tmp/night-vision-baseline.cjs
+```
+
+After editing, run the same workload against both bundles.
+
+```sh
+npm run bench:charts -- --baseline /tmp/night-vision-baseline.cjs --rounds 4 --samples 40 --output results.json
+node tests/perf/charts.js --baseline /tmp/night-vision-baseline.cjs --indicator BB --visible 50
+node tests/perf/charts.js --baseline /tmp/night-vision-baseline.cjs --indicator none --series
+node tests/perf/charts.js --baseline /tmp/night-vision-baseline.cjs --demo --visible 4000
+```
+
+Each round uses a fresh chart, warms up each operation ten times and alternates
+the order of the builds. The table reports median and 95th-percentile times in
+milliseconds. Speedup divides the baseline median by the new median. `--output`
+saves every sample. Use `--rows` to change the history size and `--dpr 2` to
+test a high-density display.
+
+`--demo` loads the demo's 4,200 candles with Ichimoku, RSI, MACD and the range
+tool on all three panes. It starts with 50 visible candles. Use `--visible` to
+change the zoom level.
+
+The timer includes the chart update and a canvas readback to finish pending
+drawing. It excludes the wait for the next screen refresh. Cursor timings use
+a warm cache. `--series` also measures replacing the full history and resetting
+the view with `setSeries`. Compare runs on the same machine and browser.
+
 ## Roadmap
 
 - ~~Add stocks support (Index-Based mode)~~

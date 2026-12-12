@@ -29,33 +29,18 @@ draw(ctx) {
     let hasVolume = $core.data.length && $core.data[0].length > 5
     let showVolume = $props.showVolume && hasVolume
     let cnv = $lib.layoutCnv($core, true, showVolume)
-    let bodies = cnv.upBodies.length ? cnv.upBodies : cnv.dwBodies
-    if (!bodies.length) return
-    let w = Math.max(bodies[0].w, 1)
-
-    drawCvPart(ctx, $lib.candleWick, cnv.dwWicks, 1, 'colorWickDw')
-    drawCvPart(ctx, $lib.candleWick, cnv.upWicks, 1, 'colorWickUp')
-    drawCvPart(ctx, $lib.candleBody, cnv.dwBodies, w, 'colorBodyDw')
-    drawCvPart(ctx, $lib.candleBody, cnv.upBodies, w, 'colorBodyUp')
-    drawCvPart(ctx, $lib.volumeBar, cnv.dwVolbars, w, 'colorVolDw')
-    drawCvPart(ctx, $lib.volumeBar, cnv.upVolbars, w, 'colorVolUp')
+    let height = $core.layout.height
+    $lib.drawPriceBars(ctx, cnv.dwWicks, $props.colorWickDw, true)
+    $lib.drawPriceBars(ctx, cnv.upWicks, $props.colorWickUp, true)
+    $lib.drawPriceBars(ctx, cnv.dwBodies, $props.colorBodyDw, false)
+    $lib.drawPriceBars(ctx, cnv.upBodies, $props.colorBodyUp, false)
+    $lib.drawVolumeBars(ctx, cnv.dwVolbars, $props.colorVolDw, height)
+    $lib.drawVolumeBars(ctx, cnv.upVolbars, $props.colorVolUp, height)
 
     if (showVolume && $props.showAvgVolume) {
         $lib.avgVolume(ctx, $core, $props, cnv)
     }
 
-}
-
-// Draw candle part
-drawCvPart(ctx, f, arr, w, color) {
-    let layout = $core.layout
-    ctx.lineWidth = w
-    ctx.strokeStyle = $props[color]
-    ctx.beginPath()
-    for (var i = 0, n = arr.length; i < n; i++) {
-        f(ctx, arr[i], layout)
-    }
-    ctx.stroke()
 }
 
 // Define y-range (by finding max High, min Low)
@@ -85,28 +70,18 @@ valueTracker(x) => {
     value: x[4] // close
 }
 
-// Define the OHLCV legend
-legendHtml(x, prec, f) {
-    let color1 = $core.colors.text
-    let v = $core.cursor.getValue($core.paneId, $core.id)
-    let sym = $props.currencySymbol
-    let color2 = v[4] >= v[1] ?
-        $props.colorBodyUp : $props.colorBodyDw
-    let fc = $lib.formatCash
-    return `
-    <span style="color: ${color2}">
-        <span style="margin-left: 3px;"></span>
-        <span style="color: ${color1}">O</span>
-        <span class="nvjs-ll-value">${f(x[1])}</span>
-        <span style="color: ${color1}">H</span>
-        <span class="nvjs-ll-value">${f(x[2])}</span>
-        <span style="color: ${color1}">L</span>
-        <span class="nvjs-ll-value">${f(x[3])}</span>
-        <span style="color: ${color1}">C</span>
-        <span class="nvjs-ll-value">${f(x[4])}</span>
-    `
-    + (($props.showVolume && $core.data.length && $core.data[0].length > 5) ? `
-        <span style="color: ${color1}">V</span>
-        <span class="nvjs-ll-value">${sym+fc(x[5])}</span>` : ``)
-    + `</span>`
+// Return labelled values so the legend can update its existing text nodes.
+legend(x) {
+    if (!$core.cursor.getValue($core.paneId, $core.id)) return []
+    let color = $lib.candleColor($props, x)
+    let fields = [
+        [x[1], color, 'O'],
+        [x[2], color, 'H'],
+        [x[3], color, 'L'],
+        [x[4], color, 'C']
+    ]
+    if ($props.showVolume && $core.data.length && $core.data[0].length > 5) {
+        fields.push([$props.currencySymbol + $lib.formatCash(x[5]), color, 'V'])
     }
+    return fields
+}
