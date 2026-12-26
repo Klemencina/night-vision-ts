@@ -183,6 +183,12 @@ describe('Utils TypeScript Migration', () => {
             expect(Utils.findIndexOffset(main, sparse)).toBe(0)
         })
 
+        it('keeps a match after two overlay points between candles', () => {
+            const main = [0, 10, 20, 30].map(t => [t, 0])
+            const overlay = [5, 6, 10, 20, 30].map(t => [t, 0])
+            expect(Utils.findIndexOffset(main, overlay)).toBe(-1)
+        })
+
         it('keeps the last duplicate when a jump lands inside a matching run', () => {
             const main = [0, 1, 2, 4, 4, 4, 4, 5, 6, 7, 8, 9].map(t => [t, 0])
             expect(Utils.findIndexOffset(main, [[0.5, 1], [4, 1], [8.5, 1]])).toBe(5)

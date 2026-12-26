@@ -474,16 +474,16 @@ export default {
                 // Sorted timestamps make the jump safe even with irregular gaps.
                 // Landing on an equal timestamp keeps the last duplicate in play.
                 const probe = i + stride - 1
-                if (stride > 2 && probe < mainTs.length && mainTs[probe][0] <= time) {
-                    i = probe
-                } else {
-                    // A point strictly between two candles cannot match either.
-                    i++
-                    if (i < mainTs.length && mainTs[i][0] > time) j++
+                if (stride > 2 && probe < mainTs.length) {
+                    const candidate = mainTs[probe]?.[0]
+                    if (Number.isFinite(candidate) && candidate >= mainTime && candidate <= time) {
+                        i = probe
+                        continue
+                    }
                 }
+                i++
             } else if (time < mainTime) {
                 j++
-                if (j < ts.length && ts[j][0] > mainTime) i++
             } else {
                 // Match the last row for each distinct timestamp.
                 while (i + 1 < mainTs.length && mainTs[i + 1][0] === mainTime) i++
