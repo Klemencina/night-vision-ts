@@ -2286,3 +2286,25 @@ for (const density of [1.25, 2]) {
         assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
     })
 }
+
+test('a tick sent while replacement candles upload waits for the new indicator rows', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const rows = window.sampleRows(20000)
+        const last = rows.at(-1)
+        const state = chart.data
+        state.panes[0].overlays.find(ov => ov.main).data = rows
+        chart.data = state
+        await chart.updateCandle([last[0], 100, 200, 50, 150, 9])
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const data = window.indicator().data
+        const value = [data.length, Object.keys(data).length, data.at(-1)[1], window.expectedSma()]
+        chart.destroy()
+        return value
+    })
+    assert.deepEqual(result.slice(0, 2), [20000, 20000])
+    assert.equal(result[2], result[3])
+})

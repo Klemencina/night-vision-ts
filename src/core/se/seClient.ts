@@ -111,7 +111,9 @@ class SeClient {
         if (ohlcv !== this.hub.mainOv?.data) return
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
-            if (!update) continue
+            // A replacement clears the rows this reply continues. Its own run
+            // already includes the candle.
+            if (!update || update.start > ov.data.length) continue
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
@@ -139,6 +141,7 @@ class SeClient {
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
         if (!hasScripts && this.deferredUpload && !this.uploadsInFlight && this.state?.scripts === 0) {
             // An empty worker would send the same empty overlay list again.
+            this.retryScripts = false
             this.onOverlayData([])
             return
         }
