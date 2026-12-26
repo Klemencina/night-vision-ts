@@ -83,7 +83,7 @@ describe('historical windows', { timeout: 20000 }, () => {
         ['NaN', i => (i % 120 === 9 ? NaN : random())],
         ['infinite', i => (i % 120 === 9 ? Infinity : i % 120 === 60 ? -Infinity : random())]
     ])('give the values of the original loops for %s prices', async (_name, price) => {
-        const { scan, se } = await compare(async x => {
+        const { scan } = await compare(async x => {
             await x.load(candles(243, price))
             await x.run([['SMA', 32], ['SMA', 100], ['BB', 33], ['BBW', 100], ['CCI', 64], ['EMA', 40]])
             const history = x.output()
@@ -92,18 +92,18 @@ describe('historical windows', { timeout: 20000 }, () => {
             return [history, x.output(), x.se.close.__len__, [...x.se.close]]
         })
         expect(scan.mock.calls.length).toBeGreaterThan(100)
-        expect(se.history).toBeNull()
     })
 
     it('replace all scans except the warm-up and the last candles', async () => {
-        const { se, scan, load, run } = await createWorker()
+        const { scan, load, run, update } = await createWorker()
         await load(candles(1000))
         const { default: ScriptStd } = await import('../../src/core/se/script_std')
         const reads = vi.spyOn(ScriptStd.prototype, '_i')
         await run([['SMA', 100]])
         expect(reads.mock.calls.length).toBeLessThanOrEqual(103 * 100)
         expect(scan).toHaveBeenCalledTimes(225)
-        expect(se.history).toBeNull()
+        await update([candle(999, 5), candle(1000, 6)])
+        expect(scan).toHaveBeenCalledTimes(225)
     })
 
     it('leave short windows and other indicators to the original functions', async () => {
@@ -157,6 +157,39 @@ describe('historical windows', { timeout: 20000 }, () => {
         expect(scan).not.toHaveBeenCalled()
     })
 
+    it('are off for functions installed before a custom script came', async () => {
+        const borrow = `${HEAD.replace('Custom', 'BB')}
+            [UPDATE]
+            const std = self.std.se.map.SMA0.env.std
+            const average = std.sma.bind(std)
+            close[5] = 777
+            Spline(average(close, 32, 'test'))`
+        const { payload } = await library([borrow])
+        await compare(async x => {
+            await x.load(candles(140, () => 100))
+            await x.run([['SMA', 32], ['BB', 33]])
+            x.scan.mockClear()
+            await x.exec('upload-scripts', payload)
+            await x.exec('exec-sel', { BB1: { length: 33 } })
+            expect(x.scan).not.toHaveBeenCalled()
+            const output = x.output().find((y: any) => y[0] === 'BB1')[1]
+            expect(output.at(-1)[1]).toBeCloseTo(671.21875, 5)
+            return x.output()
+        })
+    })
+
+    it('leave the properties of the engine to custom scripts', async () => {
+        const code = `${HEAD}se.history = [77]\n[UPDATE]\nSpline([se.history[0]])`
+        const { se } = await compare(async x => {
+            await x.load(candles(50))
+            await x.run([['Custom', 1]])
+            const { type } = await x.update([candle(50, 5)])
+            return [type, x.output()]
+        }, [code])
+        expect((se as any).history).toEqual([77])
+        expect((self as any).paneStruct[0].overlays[0].data.at(-1)).toEqual([3000000, 77])
+    })
+
     it('stay on while a custom script is only installed', async () => {
         const { scan, load, run } = await createWorker([HEAD + REWRITE])
         await load(candles(100))
@@ -165,7 +198,7 @@ describe('historical windows', { timeout: 20000 }, () => {
     })
 
     it('fail at the same broken row and recover the same way', async () => {
-        const { scan, se } = await compare(async x => {
+        const { scan } = await compare(async x => {
             const rows: any[] = candles(243)
             rows[81] = null
             await x.load(rows)
@@ -175,7 +208,6 @@ describe('historical windows', { timeout: 20000 }, () => {
             return [failed, x.output()]
         })
         expect(scan).not.toHaveBeenCalled()
-        expect(se.history).toBeNull()
     })
 
     it('do not evaluate a length that is not a number', async () => {

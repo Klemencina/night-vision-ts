@@ -3,8 +3,7 @@
 // side. Each one adds the same values in the same order as sma() & stdev() do,
 // which gives exactly the same result
 
-import type ScriptStd from './script_std'
-import type { TimeSeries } from './script_std'
+import type { default as ScriptStd, TimeSeries } from './script_std'
 
 const MIN_LEN = 32 // No gain for shorter windows
 // Built-in indicators that average closing prices over their length
@@ -13,6 +12,7 @@ const TYPES = ['SMA', 'BB', 'BBW', 'CCI']
 // Kept here because scripts can reach & change everything in the script engine
 let builtIns = new Set<string>()
 let onlyBuiltIns = true
+let active: HistoryWindows | null = null
 
 /** Set names of the uploaded indicators that are shipped with the library */
 export function setBuiltIns(names: string[] = []): void {
@@ -20,37 +20,36 @@ export function setBuiltIns(names: string[] = []): void {
 }
 
 /**
- * Check that an indicator can use the fast scan. Call it before running any code of
- * the scripts. A custom script can change prices, functions of the worker or other
- * scripts, so the first one turns the fast scan off for the lifetime of the worker
- * @param script - The indicator
- * @param all - All indicators of the chart
+ * Check indicators of the chart before running any of their code. A custom one can
+ * change prices, functions of the worker or other scripts, so the first one turns
+ * the fast scan off for the lifetime of the worker
  */
-export function canScanHistory(
-    script: { type: string; props?: Record<string, unknown> },
-    all: { type: string }[]
-): boolean {
-    onlyBuiltIns &&= all.every(x => builtIns.has(x.type))
-    const len = script.props?.length
-    return onlyBuiltIns && TYPES.includes(script.type) &&
-        Number.isInteger(len) && (len as number) >= MIN_LEN
+export function checkScripts(scripts: { type: string }[]): void {
+    onlyBuiltIns &&= scripts.every(x => builtIns.has(x.type))
 }
 
-/** Replace sma() & stdev() of one indicator */
-export function scanHistory(std: ScriptStd): void {
+/** Start or (without rows) finish a historical calculation */
+export function setHistory(rows?: number[][], start = 0): void {
+    active = rows && onlyBuiltIns ? new HistoryWindows(rows, start) : null
+}
+
+/** Replace sma() & stdev() of an indicator that can use the fast scan */
+export function installFastScan(type: string, length: unknown, std: ScriptStd): void {
+    if (!onlyBuiltIns || !TYPES.includes(type)) return
+    if (!Number.isInteger(length) || (length as number) < MIN_LEN) return
     const { sma, stdev } = std
     const windows = (src: TimeSeries, len: number) =>
-        src === std.se.close && Number.isInteger(len) && len >= MIN_LEN ? std.se.history : null
+        active && src === std.se.close && Number.isInteger(len) && len >= MIN_LEN ? active : null
 
     std.sma = function (src, len, _id) {
         const mean = windows(src, len)?.mean(std.se.iter, len)
-        if (mean === undefined) return sma.call(std, src, len, _id)
-        return std.ts(mean, std._tsid(_id, `sma(${len})`), src.__tf__)
+        if (mean === undefined) return sma.call(this, src, len, _id)
+        return this.ts(mean, this._tsid(_id, `sma(${len})`), src.__tf__)
     }
     std.stdev = function (src, len, _id) {
         const dev = windows(src, len)?.dev(std.se.iter, len)
-        if (dev === undefined) return stdev.call(std, src, len, _id)
-        return std.ts(dev, std._tsid(_id, `stdev(${len})`), src.__tf__)
+        if (dev === undefined) return stdev.call(this, src, len, _id)
+        return this.ts(dev, this._tsid(_id, `stdev(${len})`), src.__tf__)
     }
 }
 

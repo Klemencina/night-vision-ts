@@ -6,7 +6,7 @@ import * as u from './script_utils'
 import symstd from './symstd'
 import TS from './script_ts'
 import { TimeSeries } from './script_std'
-import HistoryWindows, { canScanHistory, scanHistory } from './historyWindows'
+import { checkScripts, installFastScan, setHistory } from './historyWindows'
 
 type ScriptDelta = Record<string, Record<string, unknown>>
 
@@ -83,7 +83,6 @@ class ScriptEngine {
     data_size!: number
     range!: [number, number]
     custom_main: TimeSeries | null
-    history: HistoryWindows | null // Set only during run()
 
     constructor() {
         this.map = {}
@@ -97,7 +96,6 @@ class ScriptEngine {
         this.std_plus = {}
         this.tf = undefined
         this.custom_main = null
-        this.history = null
     }
 
     async exec_all(): Promise<void> {
@@ -114,6 +112,7 @@ class ScriptEngine {
 
         const initResult = this.init_state()
         if (!initResult) return
+        checkScripts(Object.values(this.map))
         this.init_map()
 
         if (Object.keys(this.map).length) {
@@ -136,6 +135,7 @@ class ScriptEngine {
             return
         }
 
+        checkScripts(Object.values(this.map))
         for (var id in delta) {
             if (!this.map[id]) continue
 
@@ -183,7 +183,6 @@ class ScriptEngine {
                 post: script.code?.post || ''
             }
 
-            const fast = canScanHistory(s, Object.values(this.map))
             symstd.parse(s)
 
             for (var id in this.mods) {
@@ -217,7 +216,7 @@ class ScriptEngine {
                 this.mods[id].new_env?.(s.uuid, s)
             }
 
-            if (fast) scanHistory(s.env.std)
+            installFastScan(s.type, s.props.length, s.env.std)
             s.env.build()
         } catch (err) {
             delete this.map[s.uuid]
@@ -389,7 +388,7 @@ class ScriptEngine {
             let ohlcv = this.data.ohlcv.data as number[][]
             let start = this.start(ohlcv)
             this.shared.event = 'step'
-            this.history = new HistoryWindows(ohlcv, start)
+            setHistory(ohlcv, start)
 
             for (var i = start; i < ohlcv.length; i++) {
                 if (i % 5000 === 0) await Utils.pause(0)
@@ -420,7 +419,7 @@ class ScriptEngine {
             }
             this.post_run_mods(sel)
         } finally {
-            this.history = null
+            setHistory()
             this.perf = Utils.now() - t1
             this.running = false
             this.send_state()
