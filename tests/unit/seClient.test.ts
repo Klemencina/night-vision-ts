@@ -187,6 +187,7 @@ describe('selective indicator edits', () => {
             revision: 0, onevent: vi.fn(),
             exec: vi.fn(async (type: string, data: any) => {
                 ww.revision++
+                if (type === 'update-data' && data.history) return null
                 if (type === 'upload-data' || type === 'update-data') {
                     rows = structuredClone(main.data)
                     return { editable: true }
