@@ -2413,3 +2413,64 @@ test('the worker refuses stale revisions and changed history before reusing a sc
     assert.deepEqual(result.commands, [...retry, ...retry, 'edit-scripts'])
     assert.equal(result.actual, result.expected)
 })
+
+for (const change of ['hidden pane', 'filtered overlay', 'copied array']) {
+    test(`rebuilds indicator rows after ticks with a ${change}`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(() => window.createChart())
+        await waitForChart(page)
+        const result = await page.evaluate(async change => {
+            const chart = window.chart
+            await chart.addPane()
+            const id = await chart.addIndicator(1, { type: 'RSI' })
+            const output = () => chart.hub.allOverlays().find(ov => ov.prod === id)
+            const panes = chart.data.panes
+            const pane = panes[1]
+            if (change === 'hidden pane') {
+                panes.pop()
+                chart.update('layout')
+            } else if (change === 'filtered overlay') {
+                pane.overlays = pane.overlays.filter(ov => !ov.prod)
+            } else {
+                output().data = output().data.slice()
+            }
+            const ticks = window.sampleRows(86).slice(80)
+            for (const tick of ticks.slice(0, 5)) await chart.updateCandle(tick)
+            if (change === 'hidden pane') panes.push(pane)
+            await chart.addOverlay(0, { type: 'Spline', data: [] })
+            const length = output().data.length
+            await chart.updateCandle(ticks[5])
+            const live = structuredClone(output().data)
+            await chart.se.uploadAndExec()
+            const full = output().data
+            chart.destroy()
+            return { length, live, full }
+        }, change)
+        assert.equal(result.length, 85)
+        assert.equal(result.live.length, 86)
+        assert.deepEqual(result.live, result.full)
+    })
+}
+
+test('selective edits respect execOrder within each pane', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const first = chart.data.panes[0].scripts[0].uuid
+        const add = (pane, execOrder) => chart.addIndicator(pane, { type: 'SMA', settings: { execOrder } })
+        const second = await add(0, 3)
+        await chart.addPane()
+        const third = await add(1, 4)
+        const fourth = await add(1, 2)
+        const rows = chart.hub.allOverlays().find(ov => ov.prod === fourth).data
+        await chart.updateIndicator(0, first, { settings: { execOrder: 5 } })
+        const order = chart.data.panes.map(p => p.overlays.filter(o => o.prod).map(o => o.prod))
+        const retained = chart.hub.allOverlays().find(ov => ov.prod === fourth).data === rows
+        chart.destroy()
+        return { order, expected: [[second, first], [fourth, third]], retained }
+    })
+    assert.deepEqual(result.order, result.expected)
+    assert.equal(result.retained, true)
+})
