@@ -42,6 +42,17 @@ export interface ScriptEnv {
     send_modify: (update: any) => void
 }
 
+// The extrema scans visit every index in order. Grow the buffer in the same
+// increments as _i, but skip per-element tracking once the window fits.
+function trackWindow(src: TimeSeries, len: number): void {
+    if (!(len > 0) || !src.__id__) return
+    const first = Math.max(0, Math.ceil(src.__len__ || 0))
+    if (first < len) {
+        const missing = Math.ceil(len) - first
+        src.__len__ = first + Math.ceil(missing / BUF_INC) * BUF_INC
+    }
+}
+
 export default class ScriptStd {
     env: ScriptEnv
     se: typeof se
@@ -67,6 +78,10 @@ export default class ScriptStd {
         for (var k of Object.getOwnPropertyNames(proto)) {
             switch (k) {
                 case 'constructor':
+                case 'highest':
+                case 'highestbars':
+                case 'lowest':
+                case 'lowestbars':
                 case 'ts':
                 case 'tstf':
                 case 'sample':
@@ -734,6 +749,7 @@ export default class ScriptStd {
      */
     highest(src: TimeSeries, len: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `highest(${len})`)
+        trackWindow(src, len)
         let high = -Infinity
         for (var i = 0; i < len; i++) {
             if (src[i] > high) high = src[i]
@@ -748,6 +764,7 @@ export default class ScriptStd {
      */
     highestbars(src: TimeSeries, len: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `highestbars(${len})`)
+        trackWindow(src, len)
         let high = -Infinity
         let hi = 0
         for (var i = 0; i < len; i++) {
@@ -885,6 +902,7 @@ export default class ScriptStd {
      */
     lowest(src: TimeSeries, len: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `lowest(${len})`)
+        trackWindow(src, len)
         let low = Infinity
         for (var i = 0; i < len; i++) {
             if (src[i] < low) low = src[i]
@@ -899,6 +917,7 @@ export default class ScriptStd {
      */
     lowestbars(src: TimeSeries, len: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `lowestbars(${len})`)
+        trackWindow(src, len)
         let low = Infinity
         let li = 0
         for (var i = 0; i < len; i++) {
