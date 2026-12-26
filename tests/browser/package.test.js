@@ -447,90 +447,79 @@ for (const indexBased of [false, true]) {
         const result = await page.evaluate(async () => {
             const c = window.chart
             const rows = window.sampleRows(30000)
-            const roots = new WeakMap()
-            const attach = Element.prototype.attachShadow
-            Element.prototype.attachShadow = function (options) {
-                const root = attach.call(this, options)
-                roots.set(this, root)
-                return root
-            }
-            const frame = () => new Promise(requestAnimationFrame)
             const exec = c.ww.exec.bind(c.ww)
+            const frame = () => new Promise(requestAnimationFrame)
             const failure = new Error('script failed')
-            const events = []
-            for (const name of ['$chart-update', '$range-update', 'remake-grid']) {
-                c.events.on('test:' + name, () => events.push(name))
-            }
-            async function hold(operation, fail = false) {
-                await frame()
-                await frame()
-                events.length = 0
-                const before = window.chartPixels()
-                const indicator = window.indicator().data
-                let release, started
-                const entered = new Promise(resolve => { started = resolve })
-                c.ww.exec = async (type, ...args) => {
-                    if (type === 'exec-all-scripts') {
-                        await new Promise(resolve => {
-                            release = resolve
-                            started()
-                        })
-                        if (fail) throw failure
-                    }
-                    return exec(type, ...args)
+            let release
+            let started
+            let fail = false
+            c.ww.exec = async (type, ...args) => {
+                if (type === 'exec-all-scripts') {
+                    await new Promise(resolve => {
+                        release = resolve
+                        started()
+                    })
+                    if (fail) throw failure
                 }
+                return exec(type, ...args)
+            }
+            const hold = async operation => {
+                const entered = new Promise(resolve => { started = resolve })
                 let settled = false
                 const pending = operation().finally(() => { settled = true })
                 await entered
                 await frame()
-                const host = document.querySelector('[class^=nvjs-preview]')
-                const canvas = roots.get(host)?.querySelector('canvas')
-                const pixels = canvas?.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
-                const result = {
+                await frame()
+                const view = {
                     settled,
-                    events: events.slice(),
-                    isolated: window.chartPixels() === before && !document.contains(canvas),
-                    sameRows: indicator === window.indicator().data,
-                    length: indicator.length,
-                    offset: window.indicator().indexOffset,
-                    pointer: host && getComputedStyle(host).pointerEvents,
-                    painted: pixels?.some((v, i) => i % 4 === 3 && v > 200)
+                    pixels: window.chartPixels(),
+                    candles: window.hasCandlePixels(),
+                    close: Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent),
+                    length: window.indicator().data.length,
+                    offset: window.indicator().indexOffset
                 }
                 release()
                 try {
                     await pending
                 } catch (error) {
                     if (error !== failure) throw error
-                    result.failed = true
+                    view.failed = true
                 }
-                await frame()
-                result.released = !host?.isConnected && canvas?.width === 0
-                c.ww.exec = exec
-                return result
+                return view
             }
+            const before = window.chartPixels()
             const swap = await hold(() => c.setSeries(rows))
+            const count = window.indicator().data.length
             const older = window.sampleRows(10, rows[0][0] - 600000)
             const prepend = await hold(() => c.prependSeries(older))
-            const failed = await hold(() => c.setSeries(rows.slice(0, -1)), true)
-            const retained = window.indicator().data.length
+            fail = true
+            const failed = await hold(() => c.setSeries(rows.slice(0, -1)))
+            await frame()
+            await frame()
+            const afterError = window.indicator().data.length
+            const errorClose = Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent)
+            c.ww.exec = exec
             await c.updateCandle(rows.at(-1))
-            return { swap, prepend, failed, retained, last: window.indicator().data.at(-1)[1] }
+            return {
+                changed: before !== swap.pixels, swap: { ...swap, pixels: undefined }, count,
+                prepend: { ...prepend, pixels: undefined }, failed: failed.failed, afterError,
+                errorClose, last: rows.at(-1)[4], previous: rows.at(-2)[4],
+                recovered: window.indicator().data.at(-1)[1], expected: window.expectedSma()
+            }
         })
-        for (const view of [result.swap, result.prepend, result.failed]) {
-            assert.equal(view.settled, false)
-            assert.deepEqual(view.events, [])
-            assert.equal(view.sameRows, true)
-            assert.equal(view.isolated, true)
-            assert.equal(view.painted, true)
-            assert.equal(view.pointer, 'none')
-            assert.equal(view.released, true)
-        }
-        assert.equal(result.swap.length, 80)
-        assert.equal(result.prepend.length, 30000)
+        assert.equal(result.changed, true)
+        assert.equal(result.swap.candles, true)
+        assert.equal(result.swap.settled, false)
+        assert.equal(result.swap.close, result.last)
+        assert.equal(result.swap.length, 0)
+        assert.equal(result.count, 30000)
+        assert.equal(result.prepend.settled, false)
+        assert.equal(result.prepend.length, result.count)
         if (indexBased) assert.equal(result.prepend.offset, 10)
-        assert.equal(result.failed.failed, true)
-        assert.equal(result.retained, 30010)
-        assert.ok(Number.isFinite(result.last))
+        assert.equal(result.failed, true)
+        assert.equal(result.afterError, 0)
+        assert.equal(result.errorClose, result.previous)
+        assert.equal(result.recovered, result.expected)
     })
 }
 

@@ -545,7 +545,7 @@ class NightVision {
             this._assertActive()
             if (this._data !== original) throw new DOMException('Chart data changed during the batch', 'AbortError')
             const range = this._copyRange()
-            const updateOptions: SetSeriesOptions & { range?: [number, number] } = { resetRange }
+            const updateOptions: FullUpdateOptions = { resetRange }
             if (!resetRange && range && original.indexBased && draft.prepended) {
                 updateOptions.range = [range[0] + draft.prepended, range[1] + draft.prepended]
             }
@@ -553,6 +553,8 @@ class NightVision {
             this._data = draft.data
             this.hub.init(this._data)
             if (draft.full) {
+                if (draft.sourceChanged) updateOptions.series = 'replace'
+                else if (draft.prepended) updateOptions.series = 'prepend'
                 await chart.fullUpdate(updateOptions)
             } else {
                 this.scan.calcIndexOffsets()
@@ -765,7 +767,7 @@ class NightVision {
                 next.main === undefined && Object.keys(next.settings || {})
                     .every(key => overlayPresentationSettings.has(key))
             if (presentationOnly) chart.refreshPresentation({ resetRange })
-            else await this._refreshData(chart, resetRange)
+            else await this._refreshData(chart, resetRange, next.data !== undefined ? overlay : undefined)
         })
     }
 
@@ -860,7 +862,7 @@ class NightVision {
         }
     }
 
-    private async _refreshData(chart: DataChart, resetRange: boolean): Promise<void> {
+    private async _refreshData(chart: DataChart, resetRange: boolean, replaced?: Overlay): Promise<void> {
         const panes = this._data.panes || []
         const authored = panes.flatMap(pane => pane.overlays || [])
             .filter(overlay => !overlay.prod)
@@ -872,7 +874,9 @@ class NightVision {
             // Derived overlays cannot keep a removed source series alive.
             for (const pane of panes) pane.overlays = []
         }
-        await chart.fullUpdate({ resetRange })
+        const options: FullUpdateOptions = { resetRange }
+        if (main && (main === replaced || main !== this.hub.mainOv)) options.series = 'replace'
+        await chart.fullUpdate(options)
         this._history?.check()
     }
 

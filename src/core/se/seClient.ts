@@ -20,15 +20,14 @@ interface PaneData {
     overlays?: any[]
 }
 
-// Capture the callback at upload time so overlapping replacements cannot borrow it.
-export const onExecution = new WeakMap<SeClient, () => void>()
-
 class SeClient {
     chart: Chart
     ww: WebWork | null
     hub: any
     scan: any
     state: any
+    // A failed replacement leaves no indicator history to patch on the next tick.
+    private retryScripts = false
     private deferredUpload = false
     private uploadsInFlight = 0
 
@@ -43,12 +42,15 @@ class SeClient {
     setRefs(hub: any, scan: any): void {
         this.hub = hub
         this.scan = scan
+        hub.events?.on?.('se:series-failed', () => { this.retryScripts = true })
     }
 
     onEvent(e: any): void {
         switch (e.data?.type) {
             case 'overlay-data':
-                this.onOverlayData(e.data.data)
+                // Worker commands run in order. Results before the latest upload
+                // acknowledgement still belong to the previous history.
+                if (!this.uploadsInFlight) this.onOverlayData(e.data.data)
                 break
             case 'engine-state':
                 this.onEngineState(e.data.data)
@@ -95,6 +97,7 @@ class SeClient {
 
     async updateData(): Promise<void> {
         if (!this.hub?.mainOv?.data) return
+        if (this.retryScripts) return this.uploadAndExec()
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
         const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
@@ -105,9 +108,12 @@ class SeClient {
             return
         }
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
+        if (ohlcv !== this.hub.mainOv?.data) return
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
-            if (!update) continue
+            // A replacement clears the rows this reply continues. Its own run
+            // already includes the candle.
+            if (!update || update.start > ov.data.length) continue
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
@@ -135,14 +141,18 @@ class SeClient {
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
         if (!hasScripts && this.deferredUpload && !this.uploadsInFlight && this.state?.scripts === 0) {
             // An empty worker would send the same empty overlay list again.
+            this.retryScripts = false
             this.onOverlayData([])
             return
         }
-        const preview = hasScripts && onExecution.get(this)
+        const source = this.hub?.data
         await this.sendData(!hasScripts)
+        // Post the calculation before painting. Otherwise a slow draw can
+        // delay processing the upload acknowledgement and leave the worker idle.
         const execution = this.execScripts()
-        if (preview) preview()
+        if (hasScripts) this.hub.events?.emitSpec?.('chart', 'scripts-executing', source)
         await execution
+        if (source === this.hub?.data) this.retryScripts = false
     }
 
     replaceOverlays(data: any[]): void {
