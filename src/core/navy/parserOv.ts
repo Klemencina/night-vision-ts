@@ -32,12 +32,18 @@ export default class ParserOV {
     static!: Record<string, unknown>
     prefab!: Function
 
-    constructor(tagProps: string, src: string) {
+    // A lazy overlay is compiled by the first compile() call
+    constructor(tagProps: string, src: string, lazy = false) {
         this.tagProps = this.parseTagProps(tagProps)
         this.src = src
         this.flags = ''
 
-        this.parseBody()
+        if (!lazy) this.parseBody()
+    }
+
+    compile(): this {
+        if (!this.prefab) this.parseBody()
+        return this
     }
 
     parseTagProps(src: string): TagProps {

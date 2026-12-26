@@ -9,6 +9,38 @@ const Overlays = (import.meta as any).glob('../scripts/*.navy', { eager: true })
 const Tools = (import.meta as any).glob('../scripts/tools/*.navy', { eager: true })
 const Indicators = (import.meta as any).glob('../scripts/indicators/*.navy', { eager: true })
 
+// Bundled sources never change, so all charts share their parsers.
+// Everything a chart can modify is copied in Scripts.parse()
+const builtIn: string[] = [Overlays, Tools, Indicators]
+    .flatMap(x => Object.values(x).map(m => (m as any).default))
+const parsers = new Map<string, Parser | null>(builtIn.map(s => [s, null]))
+
+function parseScript(src: string): Parser {
+    // Custom scripts are compiled here, so their errors reject init()
+    if (!parsers.has(src)) return new Parser(src)
+    let parser = parsers.get(src)
+    if (!parser) {
+        parser = new Parser(src, undefined, true)
+        parsers.set(src, parser)
+    }
+    return parser
+}
+
+// Define a regular property with a value computed on the first access
+function lazyProp(obj: any, key: string, get: () => unknown): void {
+    const set = (value: unknown) => Object.defineProperty(obj, key, {
+        value, writable: true, enumerable: true, configurable: true
+    })
+    Object.defineProperty(obj, key, {
+        get: () => {
+            const value = get()
+            set(value)
+            return value
+        },
+        set, enumerable: true, configurable: true
+    })
+}
+
 interface Prefab {
     name: string
     author: string
@@ -45,10 +77,7 @@ class Scripts {
     }
 
     async init(srcs: string[] = []): Promise<void> {
-        this.srcLib = Object.values(Overlays).map(x => (x as any).default)
-        this.srcLib.push(...Object.values(Tools).map(x => (x as any).default))
-        this.srcLib.push(...Object.values(Indicators).map(x => (x as any).default))
-        this.srcLib.push(...srcs)
+        this.srcLib = [...builtIn, ...srcs]
         this.parse()
 
         await this.ww.exec('upload-scripts', {
@@ -67,20 +96,28 @@ class Scripts {
     parse(): void {
         this.prefabs = {}
         this.iScripts = {}
-        for (var s of this.srcLib) {
-            let parser = new Parser(s)
-            for (var ov of parser.overlays) {
-                this.prefabs[ov.tagProps.name] = {
+        // Built-in overlays compile on first use. A page that forbids
+        // eval (CSP) must still fail here and not in the middle of a render
+        new Function('')
+        for (const s of this.srcLib) {
+            let parser = parseScript(s)
+            for (const ov of parser.overlays) {
+                const prefab = {
                     name: ov.tagProps.name,
                     author: ov.tagProps.author,
                     version: ov.tagProps.version,
                     ctx: ov.tagProps.ctx || 'Canvas',
-                    redrawOnCursor: ov.tagProps.redrawOnCursor !== 'false',
-                    make: ov.prefab,
-                    static: ov.static
-                }
+                    redrawOnCursor: ov.tagProps.redrawOnCursor !== 'false'
+                } as Prefab
+                lazyProp(prefab, 'make', () => ov.compile().prefab)
+                // Static functions of a custom script may keep state in this object
+                lazyProp(prefab, 'static', () => {
+                    const obj = ov.compile().static
+                    return parsers.has(s) ? { ...obj } : obj
+                })
+                this.prefabs[prefab.name] = prefab
             }
-            for (var ind of parser.indicators) {
+            for (const ind of parser.indicators) {
                 this.iScripts[ind.tagProps.name] = {
                     name: ind.tagProps.name,
                     author: ind.tagProps.author,
@@ -90,7 +127,7 @@ class Scripts {
                         update: ind.update,
                         post: ind.post
                     },
-                    propsMeta: ind.propsMeta
+                    propsMeta: ind.propsMeta.map(x => ({ ...x }))
                 }
             }
         }

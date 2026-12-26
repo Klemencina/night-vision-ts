@@ -1871,6 +1871,60 @@ test('caches the idle range tool and refreshes measurements across gaps', async 
     })
 })
 
+test('charts share compiled scripts while a custom override stays on its own chart', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const NativeFunction = window.Function
+        let compiled = 0
+        window.Function = new Proxy(NativeFunction, {
+            construct(target, args) {
+                if (args.at(-1).includes('$static')) compiled++
+                return new target(...args)
+            }
+        })
+        const open = async scripts => {
+            const root = document.createElement('div')
+            document.body.append(root)
+            const chart = new NightVision(root, {
+                width: 600,
+                height: 300,
+                scripts,
+                config: { CANDLE_TIME: false },
+                data: { panes: [{ overlays: [{ type: 'Candles', data: window.sampleRows() }] }] }
+            })
+            await Promise.resolve()
+            await chart.comp.getChart().whenReady()
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+            return { chart, root, compiled }
+        }
+        const code = `// NavyJS~0.2-lite
+[OVERLAY name=Candles, ctx=Canvas, version=1.0.0]
+draw(ctx) { }
+`
+        const first = await open([])
+        const second = await open([])
+        const custom = await open([{ name: 'Candles', code }])
+        const last = await open([])
+        window.Function = NativeFunction
+        const all = [first, second, custom, last]
+        // A redraw can still be pending after readiness. Compare the settled charts
+        await new Promise(done => setTimeout(done, 300))
+        const pixels = all.map(({ root }) =>
+            [...root.querySelectorAll('canvas')].map(canvas =>
+                canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.join()
+            ).join()
+        )
+        all.forEach(({ chart }) => chart.destroy())
+        return {
+            compiled: all.map(chart => chart.compiled),
+            same: pixels.map(image => image === pixels[0])
+        }
+    })
+    // Static functions and the overlay itself compile separately
+    assert.deepEqual(result, { compiled: [2, 2, 4, 4], same: [true, true, false, true] })
+})
+
 test('loads current history when adding an indicator after local candle updates', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {

@@ -19,7 +19,7 @@ export default class Parser {
     overlays: ParserOV[]
     indicators: ParserIND[]
 
-    constructor(src: string, name = 'Unknown Script') {
+    constructor(src: string, name = 'Unknown Script', lazy = false) {
         name = this.extractName(src) || name
         this.version = VERSION
         this.src = src + '\n[EOF]'
@@ -52,7 +52,7 @@ export default class Parser {
             )
         }
 
-        this.overlayTags()
+        this.overlayTags(lazy)
         this.indicatorTags()
     }
 
@@ -83,13 +83,14 @@ export default class Parser {
     }
 
     // Parse [OVERLAY] tags
-    overlayTags(): void {
+    overlayTags(lazy = false): void {
         OV_REGX.lastIndex = 0
         var match: RegExpExecArray | null
         while ((match = OV_REGX.exec(this.src)) !== null) {
             this.overlays.push(new ParserOV(
                 match[1],
-                match[2]
+                match[2],
+                lazy
             ))
             OV_REGX.lastIndex -= 10 // Exclude stopping tags
         }
