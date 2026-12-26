@@ -1,5 +1,6 @@
 // Client-side api for Script Engine. Emits/listens to se events
 
+import type { PackedRows } from './rowTransfer'
 import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
@@ -10,14 +11,67 @@ interface Chart {
 }
 
 interface WebWork {
+    revision?: number
     onevent: (e: any) => void
     exec: (type: string, data: any) => Promise<any>
 }
 
-interface PaneData {
-    id: string
-    uuid: string
-    overlays?: any[]
+// These built-ins only read OHLCV and their own props, and write to pane.self.
+// Review new scripts for shared series, cross-pane output and dependencies first.
+const independent = new Set([
+    'ALMA', 'ATR', 'ATRp', 'BB', 'BBW', 'CCI', 'CMO', 'COG', 'DMI', 'EMA', 'HMA',
+    'Ichimoku', 'KC', 'KCW', 'MACD', 'MOM', 'Ribbon', 'ROC', 'RSI', 'SAR', 'SMA',
+    'Stoch', 'SWMA', 'TSI', 'VWMA', 'WilliamsR'
+])
+
+// Use JSON keys only for plain options that round-trip without coercion.
+function simpleOptions(options?: Record<string, unknown>): boolean {
+    const scalar = (v: unknown) => v === null || typeof v === 'string' || typeof v === 'boolean' ||
+        typeof v === 'number' && Number.isFinite(v) && !Object.is(v, -0)
+    return !!options && Object.getPrototypeOf(options) === Object.prototype &&
+        Object.values(options).every(v => scalar(v) || Array.isArray(v) && Array.from(v).every(scalar))
+}
+
+function validId(id?: string): id is string {
+    return typeof id === 'string' && id.length > 0 && !(id in Object.prototype)
+}
+
+function scriptKeys(panes: Pane[]): Map<string, string> | undefined {
+    const keys = new Map<string, string>()
+    const ids = new Set<string>()
+    for (const pane of panes) {
+        if (!validId(pane.uuid) || ids.has(pane.uuid)) return
+        ids.add(pane.uuid)
+        for (const script of pane.scripts || []) {
+            const { uuid, type, props, settings } = script
+            if (!validId(uuid) || keys.has(uuid) || !type ||
+                !independent.has(type) || 'overlay' in script) return
+            if (!simpleOptions(props) || !simpleOptions(settings)) return
+            keys.set(uuid, JSON.stringify([pane.uuid, type, props, settings]))
+        }
+    }
+    return keys
+}
+
+interface EditBase {
+    revision: number
+    main: string
+    tf: number
+    history: PackedRows
+    keys: Map<string, string>
+    rows: Map<string, number[][]>
+}
+
+function sameHistory(rows: number[][], { width, values }: PackedRows): boolean {
+    if (rows.length * width !== values.length) return false
+    let offset = 0
+    for (const row of rows) {
+        if (!Array.isArray(row) || row.length !== width) return false
+        for (let j = 0; j < width; j++) {
+            if (!Object.is(row[j], values[offset++])) return false
+        }
+    }
+    return true
 }
 
 class SeClient {
@@ -26,6 +80,8 @@ class SeClient {
     hub: any
     scan: any
     state: any
+    private editBase?: EditBase
+    private retainedRows?: EditBase['rows']
     private deferredUpload = false
     private uploadsInFlight = 0
 
@@ -45,6 +101,13 @@ class SeClient {
     onEvent(e: any): void {
         switch (e.data?.type) {
             case 'overlay-data':
+                if (this.retainedRows) {
+                    for (const pane of e.data.data) {
+                        for (const ov of pane.overlays) {
+                            if (ov.data === null) ov.data = this.retainedRows.get(ov.uuid)
+                        }
+                    }
+                }
                 this.onOverlayData(e.data.data)
                 break
             case 'engine-state':
@@ -57,7 +120,7 @@ class SeClient {
         await this.sendData(false)
     }
 
-    private async sendData(defer: boolean): Promise<void> {
+    private async sendData(defer: boolean, snapshot = false): Promise<PackedRows | undefined> {
         if (!this.hub) return
         const ohlcv = this.hub.mainOv?.data || []
         let range: any
@@ -79,12 +142,14 @@ class SeClient {
         if (!this.ww) return
         this.uploadsInFlight++
         try {
-            await this.ww.exec('upload-data', {
+            const result = await this.ww.exec('upload-data', {
+                ...(snapshot && { snapshot }),
                 meta: { range, tf: this.scan.tf },
                 // Clear any previous worker history when the last indicator is removed.
                 dss: { ohlcv: defer ? [] : ohlcv }
             })
             this.deferredUpload = defer
+            return result?.history
         } finally {
             this.uploadsInFlight--
         }
@@ -92,6 +157,7 @@ class SeClient {
 
     async updateData(): Promise<void> {
         if (!this.hub?.mainOv?.data) return
+        this.editBase = undefined
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
         const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
@@ -113,12 +179,16 @@ class SeClient {
         this.chart.update('data', { changes })
     }
 
-    async execScripts(): Promise<void> {
-        const list = this.hub.panes().map((x: Pane) => ({
+    private scriptList() {
+        return this.hub.panes().map((x: Pane) => ({
             id: x.id,
             uuid: x.uuid,
             scripts: x.scripts
         }))
+    }
+
+    async execScripts(): Promise<void> {
+        const list = this.scriptList()
         if (this.ww) {
             // Direct execScripts() calls can add an indicator after local-only ticks.
             if (this.deferredUpload && list.some((pane: Pane) => pane.scripts?.length)) {
@@ -128,15 +198,51 @@ class SeClient {
         }
     }
 
-    async uploadAndExec(): Promise<void> {
+    async uploadAndExec(edit = false): Promise<void> {
+        const base = this.editBase
+        this.editBase = undefined
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
         if (!hasScripts && this.deferredUpload && !this.uploadsInFlight && this.state?.scripts === 0) {
             // An empty worker would send the same empty overlay list again.
             this.onOverlayData([])
             return
         }
-        await this.sendData(!hasScripts)
-        await this.execScripts()
+        const ww = this.ww
+        const main = this.hub?.mainOv
+        const tf = this.scan?.tf
+        const revision = ww?.revision
+        let keys = hasScripts && main?.uuid ? scriptKeys(this.hub.panes()) : undefined
+        let history: PackedRows | undefined
+        let commands = 2
+        if (edit && ww && keys && base && base.revision === revision &&
+            base.main === main.uuid && base.tf === tf && sameHistory(main.data, base.history)) {
+            commands = 1
+            history = base.history
+            const keep: string[] = []
+            for (const [id, key] of keys) {
+                if (base.keys.get(id) === key) keep.push(id)
+            }
+            this.retainedRows = base.rows
+            try {
+                await ww.exec('edit-scripts', { panes: this.scriptList(), keep })
+            } finally {
+                this.retainedRows = undefined
+            }
+        } else {
+            history = await this.sendData(!hasScripts, !!keys)
+            // Definitions can change while the upload is pending.
+            if (history) keys = scriptKeys(this.hub.panes())
+            await this.execScripts()
+        }
+        // Every command advances the transport revision, including direct calls,
+        // script uploads and ticks queued while a calculation is in flight.
+        if (history && keys && revision !== undefined && ww?.revision === revision + commands) {
+            const rows = new Map<string, number[][]>()
+            for (const ov of this.hub.allOverlays()) {
+                if (ov.prod) rows.set(ov.uuid, ov.data)
+            }
+            this.editBase = { revision: ww.revision, main: main.uuid, tf, history, keys, rows }
+        }
     }
 
     replaceOverlays(data: any[]): void {

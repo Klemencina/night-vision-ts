@@ -77,7 +77,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             se.range = e.data.data.range
             complete(e, 'send-meta-info-done')
             break
-        case 'upload-data':
+        case 'upload-data': {
             se.tf = u.tf_from_str(e.data.data.meta.tf)
             se.range = e.data.data.meta.range
             for (var id in e.data.data.dss) {
@@ -86,7 +86,22 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            se.send('data-uploaded', {}, e.data.id)
+            // The engine now owns unpacked rows. Return the original buffer for
+            // exact comparisons on edits without packing the chart data twice.
+            const history = e.data.data.dss.ohlcv
+            if (e.data.data.snapshot && history?.values instanceof Float64Array &&
+                (self as any).scriptLib.builtinsOnly && !Object.keys(se.mods).length &&
+                Object.keys(se.data).length === 1) {
+                self.postMessage({ type: 'data-uploaded', id: e.data.id, data: { history } },
+                    { transfer: [history.values.buffer] })
+            } else {
+                se.send('data-uploaded', {}, e.data.id)
+            }
+            break
+        }
+        case 'edit-scripts':
+            await se.edit_scripts(e.data.data.panes, e.data.data.keep)
+            complete(e, 'edit-scripts-done')
             break
         case 'exec-all-scripts':
             ;(self as any).paneStruct = e.data.data

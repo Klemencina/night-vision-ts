@@ -175,3 +175,59 @@ describe('script overlay reconciliation', () => {
         expect(calcSubset).toHaveBeenCalledOnce()
     })
 })
+
+describe('selective indicator edits', () => {
+    function setup() {
+        const main = { uuid: 'candles', data: [[0, 1], [60, 2], [120, 3]] }
+        const scripts = ['a', 'b'].map(uuid => ({ uuid, type: 'SMA', props: { length: 2 }, settings: {} }))
+        const panes = [{ uuid: 'pane', scripts }, { uuid: 'second', scripts: [] as typeof scripts }]
+        const ww = {
+            revision: 0, onevent: vi.fn(),
+            exec: vi.fn(async (type: string, data: any) => {
+                ww.revision++
+                if (type === 'upload-data' && data.snapshot) {
+                    return { history: { width: 2, values: new Float64Array(main.data.flat()) } }
+                }
+                return {}
+            })
+        }
+        const client = new SeClient('edits', { ww, update: vi.fn() })
+        client.setRefs({ mainOv: main, panes: () => panes, allOverlays: () => [] }, { tf: 60 })
+        return { client, ww, panes, main, scripts }
+    }
+
+    it('matches duplicate types by UUID, pane and definition and checks every historical value', async () => {
+        const { client, ww, scripts, panes, main } = setup()
+        await client.uploadAndExec()
+        scripts.reverse()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['b', 'a'] }))
+        panes[1].scripts.push(scripts.pop()!)
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['b'] }))
+        main.data[1][1]++
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        await client.uploadAndExec()
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+    })
+
+    it('requires a new upload after failure, intervening commands or ambiguous scripts', async () => {
+        const { client, ww, scripts } = setup()
+        await client.uploadAndExec()
+        ww.exec.mockRejectedValueOnce(new Error('failed script'))
+        await expect(client.uploadAndExec(true)).rejects.toThrow('failed script')
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        const pending = client.uploadAndExec(true)
+        await client.updateData()
+        await pending
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        for (const patch of [{ uuid: 'a' }, { uuid: '' }, { uuid: 'b', type: 'Custom' }]) {
+            Object.assign(scripts[1], patch)
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        }
+    })
+})

@@ -1,14 +1,14 @@
 // Worker messages can transfer a fresh numeric buffer without cloning every row.
 // The caller and the script engine both keep their original, mutable arrays.
-interface PackedRows {
+export interface PackedRows {
     width: number
     values: Float64Array<ArrayBuffer>
 }
 
-export function packRows(rows: unknown): PackedRows | null {
+export function packRows(rows: unknown, minimum = 1024): PackedRows | null {
     // Small updates are cheaper to clone. The common formats run from a
     // timestamp and a single value to six-column OHLCV history.
-    if (!Array.isArray(rows) || rows.length < 1024 || !Array.isArray(rows[0])) return null
+    if (!Array.isArray(rows) || rows.length < minimum || !Array.isArray(rows[0])) return null
     const width = rows[0].length
     if (width < 2 || width > 6) return null
     const values = new Float64Array(rows.length * width)
