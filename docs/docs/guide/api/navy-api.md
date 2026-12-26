@@ -43,6 +43,11 @@ If drawing is independent of the cursor, set `redrawOnCursor=false` in the
 cursor moves. Changes to data, layout or visibility invalidate the cache.
 Custom overlays redraw on cursor moves by default.
 
+The renderer saves only the layers below the first one that redraws on cursor
+moves. Place such overlays above the candles, e.g. `zIndex: 1`, to keep cursor
+moves fast. Start every path with `ctx.beginPath()`: the layers below may not
+have drawn in this frame.
+
 ::: tip
 This handler should be optimized if you want to get a great chart performance. Keep in mind, that in a real charting app it will be called at least 200-300 times per second. There are some tips how to make it faster:
 - Use `for (var i = 0; ...)` loop instead of `for (var x of ...)` or `arr.forEach(...)` when iterating through big arrays.

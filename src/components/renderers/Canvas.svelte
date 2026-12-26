@@ -141,6 +141,7 @@
             return
         }
         ;[canvas, ctx] = result
+        canvas.addEventListener('contextrestored', resizeWatch)
         //update()
     }
 
@@ -162,6 +163,9 @@
         if (prefix && cursorOnly && cacheMatches()) {
             restoreCache(prefix)
             start = prefix
+            // Drop the crosshair path of the last frame, in case the next
+            // layer draws without calling beginPath().
+            ctx.beginPath()
         } else {
             ctx.clearRect(0, 0, layout.width, layout.height)
         }
@@ -202,25 +206,20 @@
             return 0
         }
         let prefix = 0
-        let dynamic = false
         let visibleData = false
+        // Layers are drawn bottom to top. Everything from the first
+        // cursor-dependent layer up is redrawn over the saved pixels.
         for (const layer of rr.layers) {
-            if (layer.ovSrc) {
-                if (layer.redrawOnCursor !== false) return 0
-                visibleData = visibleData || layer.display
-            }
-            if (layer.redrawOnCursor === false) {
-                if (dynamic) return 0
-                prefix++
-            } else {
-                dynamic = true
-            }
+            if (layer.redrawOnCursor !== false) break
+            visibleData = visibleData || (layer.ovSrc && layer.display)
+            prefix++
         }
         return visibleData ? prefix : 0
     }
 
     function cacheMatches() {
         if (!cacheCanvas || cachedLayers !== rr.layers || cachedLayout !== layout ||
+            cacheContext.isContextLost?.() ||
             cacheCanvas.width !== canvas.width || cacheCanvas.height !== canvas.height ||
             cachedStates.length !== rr.layers.length) return false
         for (let i = 0; i < rr.layers.length; i++) {
@@ -273,8 +272,9 @@
         if (!cacheCanvas) {
             cacheCanvas = document.createElement('canvas')
             cacheContext = cacheCanvas.getContext('2d')
+            cacheCanvas.addEventListener('contextlost', invalidateCache)
         }
-        if (!cacheContext) {
+        if (!cacheContext || cacheContext.isContextLost?.()) {
             releaseCache()
             return
         }

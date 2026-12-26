@@ -1795,8 +1795,168 @@ test('reuses candle and indicator pixels only while the view is unchanged', asyn
         assert.equal(result.afterPan[key], 4)
         assert.equal(result.afterMoves[key], 5)
         assert.ok(result.afterData[key] > result.afterMoves[key])
-        assert.equal(result.draws[key], result.afterData[key] + 2)
     }
+    // Turning the flag on redraws both once. After that only the cursor-dependent
+    // overlay draws again, over the saved candles.
+    assert.equal(result.draws.Candles, result.afterData.Candles + 1)
+    assert.equal(result.draws.Spline, result.afterData.Spline + 2)
+})
+
+async function openCachePage(t, panes, deviceScaleFactor = 1) {
+    const page = await openChartPage(t, deviceScaleFactor)
+    await page.evaluate(async panes => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows()
+        const line = { type: 'segment', uuid: 'a', p1: [rows[25][0], 115], p2: [rows[55][0], 165] }
+        const overlay = (name, body, flags = '') => ({
+            code: `// Navy ~ 0.2-lite
+[OVERLAY name=${name}, ctx=Canvas, version=1.0.0${flags}]
+${body}
+yRange() => null
+legend() => null
+`
+        })
+        window.chart = new NightVision('chart', {
+            width: 700,
+            height: 440,
+            config: { CANDLE_TIME: false },
+            scripts: [
+                // Changes its state on mousemove without asking for a redraw.
+                overlay('Trail', `let points = []
+draw(ctx) {
+    ctx.fillStyle = '#ff00ff80'
+    for (var p of points) ctx.fillRect(p[0] - 6, p[1] - 6, 12, 12)
+}
+mousemove(event) {
+    points.push([event.layerX, event.layerY])
+}`),
+                overlay('Blend', `draw(ctx) {
+    ctx.globalCompositeOperation = 'difference'
+    ctx.fillStyle = '#40a0ffaa'
+    ctx.fillRect(($core.cursor.x || 0) - 80, -50, 160, 2000)
+}`),
+                overlay('Fixed', `draw(ctx) {
+    ctx.fillStyle = '#00ffff40'
+    ctx.fillRect(100, 0, 200, $core.layout.height)
+}`, ', redrawOnCursor=false')
+            ],
+            data: {
+                panes: panes.map(overlays => ({
+                    overlays: overlays.map(([type, zIndex]) => ({
+                        type,
+                        data: type === 'Candles' ? rows : [],
+                        settings: { zIndex },
+                        ...(type === 'LineTool' && { dataExt: { lines: [{ ...line }] } })
+                    }))
+                }))
+            }
+        })
+        await Promise.resolve()
+        await window.chart.comp.getChart().whenReady()
+        window.frames2 = () =>
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        await window.frames2()
+        window.candleDraws = 0
+        window.chart.events.emitSpec('grid-0', 'run-grid-task', {
+            handler(layers) {
+                const candles = layers.find(layer => layer.ovSrc?.type === 'Candles')
+                const draw = candles.overlay.draw
+                candles.overlay.draw = ctx => {
+                    window.candleDraws++
+                    draw(ctx)
+                }
+            }
+        })
+        window.gridPixels = () =>
+            [...document.querySelectorAll('.nvjs-grid canvas')].map(canvas => canvas.toDataURL())
+        // Draw every layer again and compare it with the frame built from the cache.
+        window.matchesFreshDraw = async () => {
+            const cached = window.gridPixels()
+            const before = window.candleDraws
+            document.dispatchEvent(new Event('visibilitychange'))
+            window.chart.events.emitSpec('chart', 'update-crosshair')
+            await window.frames2()
+            const fresh = window.gridPixels()
+            return window.candleDraws === before + 1 && cached.every((url, i) => url === fresh[i])
+        }
+    }, panes)
+    // The pointer attaches after its lazy imports.
+    const box = await page.locator('.nvjs-grid canvas').first().boundingBox()
+    const move = async (x, y) => {
+        await page.mouse.move(box.x + x, box.y + y)
+        await page.evaluate(() => window.frames2())
+    }
+    for (let i = 0; i < 100; i++) {
+        await move(350 + (i % 2), 200)
+        if (await page.evaluate(() => window.chart.cursor.visible)) break
+    }
+    return { page, move }
+}
+
+for (const [name, panes] of [
+    ['LineTool', [[['Candles', 0], ['LineTool', 1000]]]],
+    ['custom overlays', [[['Candles', 0], ['Trail', 5], ['Fixed', 6], ['Blend', 7]]]],
+    ['several panes', [[['Candles', 0], ['Trail', 5]], [['Candles', 0], ['LineTool', 1]]]]
+]) {
+    test(`reuses candle pixels under cursor-dependent layers: ${name}`, async t => {
+        const { page, move } = await openCachePage(t, panes)
+        await move(100, 100)
+        const start = await page.evaluate(() => window.candleDraws)
+        const frames = new Set()
+        const middle = await page.evaluate(() => {
+            const rows = window.chart.hub.mainOv.data
+            const { main, grids } = window.chart.layout
+            const scale = Object.values(grids[0].scales)[0]
+            return [
+                (main.time2x(rows[25][0]) + main.time2x(rows[55][0])) / 2,
+                140 * scale.A + scale.B
+            ]
+        })
+        for (const [x, y] of [[180, 90], middle, [middle[0], middle[1] + 50], [420, 260], [300, 40]]) {
+            await move(x, y)
+            frames.add(await page.evaluate(() => window.gridPixels().join()))
+        }
+        assert.equal(frames.size, 5)
+        assert.equal(await page.evaluate(() => window.candleDraws), start)
+        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+    })
+}
+
+test('redraws everything after the browser drops the canvas contents', async t => {
+    const { page, move } = await openCachePage(t, [[['Candles', 0], ['LineTool', 1000]]], 2)
+    await move(200, 100)
+    await move(240, 120)
+    const result = await page.evaluate(async () => {
+        const canvases = [...document.querySelectorAll('#chart canvas')]
+        const pixels = () => canvases.map(canvas => canvas.toDataURL()).join()
+        const before = pixels()
+        // reset() clears the bitmap and the scale, as a restored context does.
+        for (const canvas of canvases) {
+            canvas.dispatchEvent(new Event('contextlost', { cancelable: true }))
+            canvas.getContext('2d').reset()
+        }
+        const lost = pixels() !== before
+        for (const canvas of canvases) canvas.dispatchEvent(new Event('contextrestored'))
+        return { lost, restored: pixels() === before }
+    })
+    assert.deepEqual(result, { lost: true, restored: true })
+    // Losing only the saved bitmap must not blank the chart either.
+    await move(260, 130)
+    await page.evaluate(() => {
+        const ctx = document.querySelector('.nvjs-grid canvas').getContext('2d')
+        const drawImage = ctx.drawImage
+        ctx.drawImage = (source, ...args) => {
+            window.cacheCanvas = source
+            drawImage.call(ctx, source, ...args)
+        }
+    })
+    await move(280, 140)
+    await page.evaluate(() => {
+        window.cacheCanvas.getContext('2d').reset()
+        window.cacheCanvas.dispatchEvent(new Event('contextlost'))
+    })
+    await move(300, 150)
+    assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
 })
 
 test('caches the idle range tool and refreshes measurements across gaps', async t => {

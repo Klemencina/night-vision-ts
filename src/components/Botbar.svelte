@@ -89,6 +89,7 @@
             return
         }
         ;[canvas, ctx] = result
+        canvas.addEventListener('contextrestored', resizeWatch)
         update()
         setupTimeScaleZoom().catch(error => {
             if (!disposed) console.warn('Time scale setup failed:', error)
