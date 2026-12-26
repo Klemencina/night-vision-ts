@@ -56,25 +56,36 @@ function record(value: unknown, label: string): asserts value is Record<string, 
 const seriesPath = ['panes', null, 'overlays', null, 'data']
 
 function copyRows(rows: unknown[], path: string, seen: WeakSet<object>): unknown[] {
-    const result = []
-    for (const row of rows) {
-        if (!Array.isArray(row) || seen.has(row) || !row[Symbol.iterator]) {
-            result.push(row === undefined ? null : jsonCopy(row, `${path}[${result.length}]`, seen))
-            continue
-        }
-        // Numeric rows need no per-cell paths. Track the row only when descending into a value.
-        const copy = []
-        for (const value of row) {
-            if (Number.isFinite(value)) copy.push(value)
-            else if (value === undefined) copy.push(null)
-            else {
-                seen.add(row)
-                copy.push(jsonCopy(value, `${path}[${result.length}][${copy.length}]`, seen))
-                seen.delete(row)
-            }
-        }
-        result.push(copy)
+    const result = new Array(rows.length)
+    let i = 0
+    function cell(row: unknown[], j: number): unknown {
+        // A getter can shorten a row during iteration. Holes within it still become null.
+        if (j >= row.length) return undefined
+        const value = row[j]
+        if (Number.isFinite(value)) return value
+        if (value === undefined) return null
+        seen.add(row)
+        const copy = jsonCopy(value, `${path}[${i}][${j}]`, seen)
+        seen.delete(row)
+        return copy
     }
+    for (const row of rows) {
+        if (!Array.isArray(row) || row[Symbol.iterator] !== Array.prototype.values || seen.has(row)) {
+            result[i] = row === undefined ? null : jsonCopy(row, `${path}[${i}]`, seen)
+        } else {
+            // Fixed-size literals avoid growing a backing store for every candle.
+            const copy = row.length === 6
+                ? [cell(row, 0), cell(row, 1), cell(row, 2), cell(row, 3), cell(row, 4), cell(row, 5)]
+                : row.length === 5
+                    ? [cell(row, 0), cell(row, 1), cell(row, 2), cell(row, 3), cell(row, 4)]
+                    : []
+            while (copy.length > row.length && copy[copy.length - 1] === undefined) copy.pop()
+            for (let j = copy.length; j < row.length; j++) copy.push(cell(row, j))
+            result[i] = copy
+        }
+        i++
+    }
+    if (result.length !== i) result.length = i
     return result
 }
 
@@ -226,7 +237,7 @@ export function captureChartState(
 // uncloneable values even when all candle columns are finite numbers.
 function hasExtraKeys(array: unknown[]): boolean {
     const keys = Object.keys(array)
-    return keys.length !== array.length || (keys.length > 0 && keys.at(-1) !== String(array.length - 1))
+    return keys.length !== array.length || (keys.length > 0 && keys[keys.length - 1] !== String(array.length - 1))
 }
 
 function checkRetainedRows(type: string, rows: any[]): void {

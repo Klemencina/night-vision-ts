@@ -131,6 +131,28 @@ describe('chart state format', () => {
         expect(copy().panes[0].overlays[0].data).toEqual([[1, 1, 2, 0, 1, null, 1]])
     })
 
+    it('reads mixed rows once and follows changes to their length and iterator', () => {
+        const state = fixture().snapshot()
+        const overlay = state.panes[0].overlays[0]
+        overlay.type = 'Trades'
+        const shorter: [number, ...unknown[]] = [1, 'buy', 2, 3, 4, 5]
+        const read = vi.fn(() => {
+            shorter.length = 1
+            return 'sell'
+        })
+        Object.defineProperty(shorter, 1, { get: read })
+        const longer: [number, ...unknown[]] = [2, 'buy', 2, 3, 4]
+        Object.defineProperty(longer, 1, { get() { longer.push(5); return 'buy' } })
+        const custom = Object.assign([3, 0, 0, 0, 0] as [number, ...unknown[]], {
+            *[Symbol.iterator]() { yield 3; yield 'custom' }
+        })
+        overlay.data = [shorter, longer, custom]
+        expect(copyChartState(state).panes[0].overlays[0].data).toEqual([
+            [1, 'sell'], [2, 'buy', 2, 3, 4, 5], [3, 'custom']
+        ])
+        expect(read).toHaveBeenCalledOnce()
+    })
+
     it('validates retained and shared rows against the receiving overlay', () => {
         const { snapshot, data, rows } = fixture()
         const state = snapshot()
