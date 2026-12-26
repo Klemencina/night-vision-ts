@@ -1941,6 +1941,52 @@ test('the first indicator includes a tick sent during its history upload', async
     assert.deepEqual(averages, [105, 105])
 })
 
+test('long moving averages and Bollinger Bands stay exact through history and live candles', async t => {
+    const page = await openChartPage(t)
+    const { rows, sma, bands } = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const row = i => {
+            const close = 100 + 5 * Math.sin(i / 90) + Math.sin(i * 3.2)
+            return [1704067200000 + i * 60000, close, close + 1, close - 1, close, 1]
+        }
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            data: { panes: [{ overlays: [{ type: 'Candles', data: [] }], scripts: [
+                { type: 'SMA', uuid: 'long-sma', props: { length: 400 } },
+                { type: 'BB', uuid: 'long-bb', props: { length: 400 } }
+            ] }] }
+        })
+        await chart.setSeries(Array.from({ length: 3000 }, (_, i) => row(i)))
+        for (let i = 3000; i < 3020; i++) {
+            const tick = row(i)
+            tick[2] += 500
+            tick[4] += 500
+            await chart.updateCandle(tick)
+            await chart.updateCandle(row(i))
+        }
+        const output = id => chart.hub.allOverlays().find(overlay => overlay.prod === id).data
+        const result = { rows: chart.hub.mainOv.data, sma: output('long-sma'), bands: output('long-bb') }
+        chart.destroy()
+        return result
+    })
+    assert.equal(sma.length, 3020)
+    assert.equal(bands.length, 3020)
+    for (let i = 0; i < rows.length; i++) {
+        if (i < 399) {
+            assert.ok([sma[i][1], ...bands[i].slice(1)].every(Number.isNaN))
+            continue
+        }
+        const closes = rows.slice(i - 399, i + 1).map(row => row[4])
+        const mean = closes.reduce((sum, x) => sum + x, 0) / 400
+        const dev = Math.sqrt(closes.reduce((sum, x) => sum + (x - mean) ** 2, 0) / 400)
+        const expected = [mean, mean + 2 * dev, mean, mean - 2 * dev]
+        for (const [j, value] of [sma[i][1], ...bands[i].slice(1)].entries()) {
+            assert.ok(Math.abs(value - expected[j]) < 1e-10, `${value} at ${i}, expected ${expected[j]}`)
+        }
+    }
+})
+
 test('the worker combines rapid indicator edits during a history calculation', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {

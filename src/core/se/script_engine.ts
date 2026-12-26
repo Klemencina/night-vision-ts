@@ -82,6 +82,8 @@ class ScriptEngine {
     data_size!: number
     range!: [number, number]
     custom_main: TimeSeries | null
+    bar: number // Number of unshifts
+    keepsHistory: boolean // Scripts write only to the current candle
 
     constructor() {
         this.map = {}
@@ -95,6 +97,8 @@ class ScriptEngine {
         this.std_plus = {}
         this.tf = undefined
         this.custom_main = null
+        this.bar = 0
+        this.keepsHistory = false
     }
 
     async exec_all(): Promise<void> {
@@ -317,6 +321,8 @@ class ScriptEngine {
 
         this.iter = 0
         this.t = 0
+        this.bar += 2 // The arrays are refilled, not shifted by one
+        this.keepsHistory = false
         this.skip = false
         this.running = false
         this.task = task
@@ -370,6 +376,9 @@ class ScriptEngine {
         var t1 = Utils.now()
         sel = sel || Object.keys(this.map)
         this.running = true
+        // Time-series are shared, so one script can affect the others
+        this.keepsHistory = !Object.keys(this.mods).length &&
+            Object.values(this.map).every(x => x.env?.keepsHistory)
 
         try {
             this.send('engine-state', { running: true })
@@ -424,6 +433,7 @@ class ScriptEngine {
 
     step(data: number[], unshift = true): void {
         if (unshift) {
+            this.bar++
             this.open.unshift(data[1])
             this.high.unshift(data[2])
             this.low.unshift(data[3])

@@ -7,6 +7,7 @@ import * as u from './script_utils'
 import Sampler from './sampler'
 import { Sym, ARR, TSS, NUM } from './symbol'
 import View from './view'
+import { mean, moments, type RollingWindow } from './rollingMoments'
 
 const BUF_INC = 5
 
@@ -40,6 +41,8 @@ export interface ScriptEnv {
         [key: string]: any
     }
     send_modify: (update: any) => void
+    bar: number
+    windows: Map<string, RollingWindow>
 }
 
 export default class ScriptStd {
@@ -444,12 +447,12 @@ export default class ScriptStd {
      */
     bb(src: TimeSeries, len: number, mult: number, _id: string): TimeSeries[] {
         let id = this._tsid(_id, `bb(${len},${mult})`)
-        let basis = this.sma(src, len, id)
-        let dev = this.stdev(src, len, id)[0] * mult
+        let [avg, std] = moments(this.env, src, len, _id)
+        let dev = std * mult
         return [
-            basis,
-            this.ts(basis[0] + dev, id + '1', src.__tf__),
-            this.ts(basis[0] - dev, id + '2', src.__tf__)
+            this.ts(avg, this._tsid(id, `sma(${len})`), src.__tf__),
+            this.ts(avg + dev, id + '1', src.__tf__),
+            this.ts(avg - dev, id + '2', src.__tf__)
         ]
     }
 
@@ -461,9 +464,8 @@ export default class ScriptStd {
      */
     bbw(src: TimeSeries, len: number, mult: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `bbw(${len},${mult})`)
-        let basis = this.sma(src, len, id)[0]
-        let dev = this.stdev(src, len, id)[0] * mult
-        return this.ts((2 * dev) / basis, id, src.__tf__)
+        let [avg, std] = moments(this.env, src, len, _id)
+        return this.ts((2 * (std * mult)) / avg, id, src.__tf__)
     }
 
     /** Converts the variable to Boolean
@@ -1340,11 +1342,7 @@ export default class ScriptStd {
      */
     sma(src: TimeSeries, len: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `sma(${len})`)
-        let sum = 0
-        for (var i = 0; i < len; i++) {
-            sum = sum + src[i]
-        }
-        return this.ts(sum / len, id, src.__tf__)
+        return this.ts(mean(this.env, src, len, _id), id, src.__tf__)
     }
 
     /** Shortcut for Math.sqrt()
@@ -1361,19 +1359,8 @@ export default class ScriptStd {
      * @return New time-series
      */
     stdev(src: TimeSeries, len: number, _id: string): TimeSeries {
-        let sumf = (x: number, y: number) => {
-            let res = x + y
-            return res
-        }
-
         let id = this._tsid(_id, `stdev(${len})`)
-        let avg = this.sma(src, len, id)
-        let sqd = 0
-        for (var i = 0; i < len; i++) {
-            let sum = sumf(src[i], -avg[0])
-            sqd += sum * sum
-        }
-        return this.ts(Math.sqrt(sqd / len), id, src.__tf__)
+        return this.ts(moments(this.env, src, len, _id)[1], id, src.__tf__)
     }
 
     /** Stochastic

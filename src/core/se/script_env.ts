@@ -7,6 +7,7 @@ import ScriptStd, { TimeSeries, ScriptEnv as StdScriptEnv } from './script_std'
 import se from './script_engine'
 import * as u from './script_utils'
 import Pane from './pane'
+import { keepsHistory, type RollingWindow } from './rollingMoments'
 
 const FDEFS1 = /(function |)([$A-Za-z_$][0-9A-Za-z_$.]*)[\s]*?\(([^)]*)\)/im
 const FDEFS2 = /(function |)([$A-Za-z_$][0-9A-Za-z_$.]*)[\s]*?\(([^)]*)\)/gims
@@ -247,6 +248,9 @@ export default class ScriptEnv {
     onchart: { [key: string]: unknown }
     offchart: { [key: string]: unknown }
     send_modify: (update: Record<string, unknown>) => void
+    bar: number // Number of unshifts
+    windows: Map<string, RollingWindow>
+    keepsHistory: boolean
 
     constructor(s: Script, data: SharedData) {
         this.std = (se as unknown as { std_inject(std: ScriptStd): ScriptStd }).std_inject(
@@ -266,6 +270,9 @@ export default class ScriptEnv {
         this.onchart = {}
         this.offchart = {}
         this.send_modify = () => {}
+        this.bar = 0
+        this.windows = new Map()
+        this.keepsHistory = true
         this.pane = new Pane(this)
     }
 
@@ -286,6 +293,7 @@ export default class ScriptEnv {
     }
 
     unshift(): void {
+        this.bar++
         for (var id in this.tss) {
             if (this.tss[id].__tf__) continue
             this.tss[id].unshift(undefined as unknown as number)
@@ -370,6 +378,7 @@ export default class ScriptEnv {
     prep(src: string): string {
         const literals = protectLiterals(src)
         src = literals.code
+        this.keepsHistory &&= keepsHistory(src)
         let h = this.src.type
         src = '\t\t  let _pref = \`\${_id}<-' + h + '<-\`\n' + src
 
