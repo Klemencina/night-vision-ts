@@ -187,6 +187,7 @@ describe('selective indicator edits', () => {
             revision: 0, onevent: vi.fn(),
             exec: vi.fn(async (type: string, data: any) => {
                 ww.revision++
+                if (type === 'update-data' && data.history) return null
                 if (type === 'upload-data' || type === 'update-data') {
                     rows = structuredClone(main.data)
                     return { editable: true }
@@ -235,6 +236,23 @@ describe('selective indicator edits', () => {
         await expect(client.updateData()).rejects.toThrow('tick failed')
         await client.uploadAndExec(true)
         expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+    })
+
+    it('discards the refresh base before dispatching a live tick', async () => {
+        const { client, ww } = setup()
+        client.hub.mainOv.type = 'Candles'
+        await client.uploadAndExec()
+        // Hold the tick before the transport advances its revision.
+        let release!: () => void
+        ww.exec.mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({})
+        }))
+        const tick = client.updateData()
+        ww.exec.mockClear()
+        await client.uploadAndExec()
+        release()
+        await tick
+        expect(ww.exec.mock.calls.map(([type]) => type)).toEqual(['upload-data', 'exec-all-scripts'])
     })
 
     it('requires a new upload after failure, intervening commands or ambiguous scripts', async () => {
