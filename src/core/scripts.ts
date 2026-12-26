@@ -29,6 +29,7 @@ interface IScript {
         post?: string
     }
     propsMeta?: { name: string; type: string; def: any }[]
+    builtIn: boolean // Shipped with the library, not replaced by a custom script
 }
 
 class Scripts {
@@ -49,7 +50,7 @@ class Scripts {
         this.srcLib.push(...Object.values(Tools).map(x => (x as any).default))
         this.srcLib.push(...Object.values(Indicators).map(x => (x as any).default))
         this.srcLib.push(...srcs)
-        this.parse()
+        this.parse(this.srcLib.length - srcs.length)
 
         await this.ww.exec('upload-scripts', {
             prefabs: Object.keys(this.prefabs).reduce((a: any, k) => {
@@ -64,10 +65,10 @@ class Scripts {
         })
     }
 
-    parse(): void {
+    parse(builtIn: number): void {
         this.prefabs = {}
         this.iScripts = {}
-        for (var s of this.srcLib) {
+        for (const [i, s] of this.srcLib.entries()) {
             let parser = new Parser(s)
             for (var ov of parser.overlays) {
                 this.prefabs[ov.tagProps.name] = {
@@ -90,7 +91,8 @@ class Scripts {
                         update: ind.update,
                         post: ind.post
                     },
-                    propsMeta: ind.propsMeta
+                    propsMeta: ind.propsMeta,
+                    builtIn: i < builtIn
                 }
             }
         }

@@ -6,6 +6,7 @@ import * as u from './script_utils'
 import symstd from './symstd'
 import TS from './script_ts'
 import { TimeSeries } from './script_std'
+import HistoryWindows from './historyWindows'
 
 type ScriptDelta = Record<string, Record<string, unknown>>
 
@@ -82,8 +83,7 @@ class ScriptEngine {
     data_size!: number
     range!: [number, number]
     custom_main: TimeSeries | null
-    bar: number // Number of unshifts
-    keepsHistory: boolean // Scripts write only to the current candle
+    history: HistoryWindows | null // Set only during run()
 
     constructor() {
         this.map = {}
@@ -97,8 +97,7 @@ class ScriptEngine {
         this.std_plus = {}
         this.tf = undefined
         this.custom_main = null
-        this.bar = 0
-        this.keepsHistory = false
+        this.history = null
     }
 
     async exec_all(): Promise<void> {
@@ -178,6 +177,7 @@ class ScriptEngine {
         }
 
         try {
+            s.builtIn = script.builtIn === true
             s.code = {
                 init: script.code?.init || '',
                 update: script.code?.update || '',
@@ -321,8 +321,6 @@ class ScriptEngine {
 
         this.iter = 0
         this.t = 0
-        this.bar += 2 // The arrays are refilled, not shifted by one
-        this.keepsHistory = false
         this.skip = false
         this.running = false
         this.task = task
@@ -376,9 +374,6 @@ class ScriptEngine {
         var t1 = Utils.now()
         sel = sel || Object.keys(this.map)
         this.running = true
-        // Time-series are shared, so one script can affect the others
-        this.keepsHistory = !Object.keys(this.mods).length &&
-            Object.values(this.map).every(x => x.env?.keepsHistory)
 
         try {
             this.send('engine-state', { running: true })
@@ -393,6 +388,10 @@ class ScriptEngine {
             let ohlcv = this.data.ohlcv.data as number[][]
             let start = this.start(ohlcv)
             this.shared.event = 'step'
+            // Custom scripts can rewrite prices, built-in ones only read them
+            if (!Object.keys(this.mods).length && Object.values(this.map).every(x => x.builtIn)) {
+                this.history = new HistoryWindows(ohlcv, start)
+            }
 
             for (var i = start; i < ohlcv.length; i++) {
                 if (i % 5000 === 0) await Utils.pause(0)
@@ -423,6 +422,7 @@ class ScriptEngine {
             }
             this.post_run_mods(sel)
         } finally {
+            this.history = null
             this.perf = Utils.now() - t1
             this.running = false
             this.send_state()
@@ -433,7 +433,6 @@ class ScriptEngine {
 
     step(data: number[], unshift = true): void {
         if (unshift) {
-            this.bar++
             this.open.unshift(data[1])
             this.high.unshift(data[2])
             this.low.unshift(data[3])
