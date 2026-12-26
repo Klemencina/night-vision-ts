@@ -32,6 +32,22 @@ interface DataIndex {
     vol: number
 }
 
+// Where the last aggregation stopped, so the next one can continue from there
+interface Cursor {
+    t: number // Target candle
+    t0: number // Start of the aggregation window
+    t1: number // End of the target candle
+    i0: number // First row of the window
+    last: number // Last row of the window
+    first: any // Row at i0
+    prev: any // Row before the last one
+    high?: number
+    low?: number
+    vol?: number // Volume before the last row
+}
+
+const numeric = (x: any) => x == null || typeof x === 'number'
+
 export default class Sym {
     id: string
     tf!: number
@@ -53,6 +69,11 @@ export default class Sym {
 
     __t0__?: number
 
+    // Scripts can edit their own arrays at any point; only engine datasets
+    // are known to change by a new last row
+    private resumable: boolean
+    private cursor?: Cursor
+
     constructor(data: any[] | TimeSeries | null, params: SymParams) {
         this.id = params.id
         this.tf = u.tf_from_str(params.tf as string) as number
@@ -65,6 +86,7 @@ export default class Sym {
         this.main = !!params.main
         this.idx = this.data_idx()
         this.tmap = {}
+        this.resumable = Object.values(se.data).some(ds => ds.data === this.data)
 
         this.tf = this.tf || se.tf!
         if (this.main) this.tf = se.tf!
@@ -142,18 +164,41 @@ export default class Sym {
                 let t1 = t + se.tf!
                 // Flush volume before the next window,
                 // but not before a new candle
-                if (t < (this.vol.__t0__ || 0) + this.tf) this.vol[0] = 0
+                let start = i0
+                let vol = 0
+                if (t < (this.vol.__t0__ || 0) + this.tf) {
+                    // Rows before the last sampled one are already in the current
+                    // values, unless the script changed them. The last row itself
+                    // could be revised, sample it again
+                    let c = this.resume(t, t0, t1, i0)
+                    if (c && Object.is(this.high[0], c.high) && Object.is(this.low[0], c.low)) {
+                        start = c.last
+                        vol = c.vol!
+                    }
+                    this.vol[0] = vol
+                }
                 let noevent = true
-                for (var i = i0; i < (this.data as any[]).length; i++) {
+                let resumable = this.resumable
+                let end = -1
+                for (var i = start; i < (this.data as any[]).length; i++) {
                     noevent = false
                     let dp = (this.data as any[])[i]
                     if (dp[idx.time] >= t1) break
+                    // Mixed strings and numbers have no strict order, always replay them
+                    if (!numeric(dp[idx.high]) || !numeric(dp[idx.low])) resumable = false
+                    if (i > start) vol = this.vol[0]
+                    end = i
                     this.open.__fn__!(dp[idx.open], t)
                     this.high.__fn__!(dp[idx.high], t)
                     this.low.__fn__!(dp[idx.low], t)
                     this.close.__fn__!(dp[idx.close], t)
                     this.vol.__fn__!(dp[idx.vol], t)
                 }
+                this.cursor = resumable && end >= 0 ? {
+                    t, t0, t1, i0, last: end, vol,
+                    first: (this.data as any[])[i0], prev: (this.data as any[])[end - 1],
+                    high: this.high[0], low: this.low[0]
+                } : undefined
                 if (noevent) {
                     if (this.fillgaps === false && !this.main) return false
                     let last = this.close[0]
@@ -172,6 +217,15 @@ export default class Sym {
                 break
         }
         return true
+    }
+
+    // Returns the cursor if all rows before cursor.last are still in the window
+    private resume(t: number, t0: number, t1: number, i0: number): Cursor | undefined {
+        const c = this.cursor
+        const data = this.data as any[]
+        if (!c || t < c.t || !(t1 >= c.t1) || t0 !== c.t0 || i0 !== c.i0) return undefined
+        if (c.last > i0 && (data[i0] !== c.first || data[c.last - 1] !== c.prev)) return undefined
+        return data[c.last]?.[this.idx.time] < t1 ? c : undefined
     }
 
     update_copy(x: any, t?: number): boolean {
@@ -223,12 +277,16 @@ export default class Sym {
                 if (i0 >= (this.data as any[]).length) return false
                 let t1 = t! + se.tf!
 
-                let sub: any[] = []
-                for (var i = i0; i < (this.data as any[]).length; i++) {
-                    let dp = (this.data as any[])[i]
-                    if (dp[idx.time] >= t1) break
-                    sub.push(dp)
+                let end = this.resume(t!, t0, t1, i0)?.last ?? i0
+                for (; end < (this.data as any[]).length; end++) {
+                    if ((this.data as any[])[end][idx.time] >= t1) break
                 }
+                this.cursor = this.resumable && end > i0 ? {
+                    t: t!, t0, t1, i0, last: end - 1,
+                    first: (this.data as any[])[i0], prev: (this.data as any[])[end - 2]
+                } : undefined
+                // The function gets its own copy
+                let sub: any[] = (this.data as any[]).slice(i0, end)
 
                 let val: any
                 if (sub.length || this.fillgaps === false) {

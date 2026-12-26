@@ -1,0 +1,194 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import se from '../../src/core/se/script_engine'
+import Sym from '../../src/core/se/symbol'
+
+const M = 60000
+const DAY = 1440 * M
+const start = Date.UTC(2024, 0, 1)
+let reads = 0
+
+// Volumes of mixed magnitude, their sum depends on the order
+const candle = (i: number, time = start + i * M): any[] => {
+    const close = 100 + 10 * Math.sin(i / 50) + Math.cos(i * 3)
+    return [time, close - 0.5, close + 1, close - 1, close, (i % 7) * 0.1 + (i % 11 ? 0 : 1e9)]
+}
+const counted = (row: any[]) =>
+    new Proxy(row, {
+        get(target, key) {
+            reads++
+            return Reflect.get(target, key)
+        }
+    })
+const output = () => (self as any).paneStruct[0].overlays[0].data
+const update = (...rows: any[][]) => se.update(rows, { data: { id: 'tick' } })
+
+async function run(code: string, rows: any[][], dss: Record<string, any[][]> = {}) {
+    ;(self as any).scriptLib.iScripts.Daily = { code: { update: code } }
+    se.data = { ohlcv: { id: 'ohlcv', data: rows } } as any
+    for (const id in dss) se.data[id] = { id, data: dss[id] } as any
+    await se.exec_all()
+}
+
+// Aggregates rows from scratch
+function aggregate(rows: any[][], from: number, to: number) {
+    const sub = rows.filter(row => row[0] >= from && row[0] < to)
+    return [
+        sub[0][1],
+        Math.max(...sub.map(row => row[2])),
+        Math.min(...sub.map(row => row[3])),
+        sub[sub.length - 1][4],
+        sub.reduce((sum, row) => sum + row[5], 0)
+    ]
+}
+
+const OHLCV = 'Spline([a.open[0], a.high[0], a.low[0], a.close[0], a.vol[0]])'
+
+beforeEach(() => {
+    reads = 0
+    Object.assign(se, {
+        data: {},
+        map: {},
+        queue: [],
+        delta_queue: [],
+        update_queue: [],
+        mods: {},
+        sett: {},
+        tf: M,
+        running: false,
+        _restart: false,
+        send: vi.fn()
+    })
+    Object.assign(self, {
+        scriptLib: { prefabs: { Spline: {} }, iScripts: {} },
+        paneStruct: [
+            { uuid: 'pane', scripts: [{ uuid: 'a', type: 'Daily', props: {} }], overlays: [] }
+        ]
+    })
+})
+
+describe('higher timeframe symbols', () => {
+    it('matches a full aggregation on every candle without reading the bucket again', async () => {
+        // Two days with a gap
+        const rows = Array.from({ length: 2880 }, (_, i) => candle(i)).filter(
+            (_, i) => i < 700 || i > 900
+        )
+        await run(`let a = sym('1D'); ${OHLCV}`, rows.map(counted))
+        const historyReads = reads
+
+        // The symbol is created on the first candle and sampled from the second
+        expect(output()[0].slice(1)).toEqual(Array(5).fill(undefined))
+        for (let i = 1; i < rows.length; i++) {
+            const t = rows[i][0]
+            expect(output()[i]).toEqual([t, ...aggregate(rows, t - (t % DAY), t + M)])
+        }
+        expect(historyReads / rows.length).toBeLessThan(100)
+    })
+
+    it('streams revisions and new candles without reading the bucket again', async () => {
+        const rows = Array.from({ length: 1400 }, (_, i) => candle(i))
+        await run(`let a = sym('1D'); ${OHLCV}`, rows.map(counted))
+        reads = 0
+        const revised = [...rows[1399].slice(0, 4), 104, 0.7]
+        update(counted(revised))
+        rows[1399] = revised
+        expect(output().at(-1).slice(1)).toEqual(aggregate(rows, start, start + DAY))
+        update(
+            counted([...revised.slice(0, 4), 103, 0.3]),
+            counted(candle(1400)),
+            counted(candle(1401))
+        )
+        rows[1399] = [...revised.slice(0, 4), 103, 0.3]
+        rows.push(candle(1400), candle(1401))
+        expect(output().at(-1).slice(1)).toEqual(aggregate(rows, start, start + DAY))
+        expect(reads).toBeLessThan(500)
+
+        update(candle(1440))
+        expect(output().at(-1).slice(1)).toEqual(candle(1440).slice(1))
+    })
+
+    it('samples late rows of a dataset that does not line up with the chart', async () => {
+        const rows = Array.from({ length: 300 }, (_, i) => candle(i))
+        const trades = Array.from({ length: 200 }, (_, i) => [
+            start + i * 97000 + 13,
+            50 + (i % 17),
+            0.1 * (i % 5)
+        ])
+        await run(`let a = sym(shared.dss.trades.data, { tf: '1H' }); ${OHLCV}`, rows, { trades })
+        const full = trades.map(([t, x, vol]) => [t, x, x, x, x, vol])
+        const at = (t: number) => aggregate(full, t - (t % (60 * M)), t + M)
+
+        for (const i of [10, 61, 125, 299]) expect(output()[i].slice(1)).toEqual(at(rows[i][0]))
+        trades.push([trades[199][0] + 1, 80, 3])
+        full.push([trades[200][0], 80, 80, 80, 80, 3])
+        update(candle(300))
+        expect(output().at(-1).slice(1)).toEqual(at(start + 300 * M))
+    })
+
+    it('resamples the bucket when the window moves or the script changes a value', async () => {
+        const rows = Array.from({ length: 200 }, (_, i) => candle(i))
+        await run(
+            `
+            let a = sym('5m', { window: '7m' })
+            let b = sym('1H')
+            Spline([a.close[0], a.vol[0], b.high[0]])
+            if (iter % 10 === 0) b.high[0] = 0
+        `,
+            rows
+        )
+        for (let i = 1; i < rows.length; i++) {
+            const t = rows[i][0]
+            const t0 = t - 2 * M
+            const [, , , close, vol] = aggregate(rows, t0 - (t0 % (5 * M)), t + M)
+            const [, high] = aggregate(rows, t - (t % (60 * M)), t + M)
+            expect(output()[i].slice(1)).toEqual([close, vol, high])
+        }
+    })
+
+    it('resamples a bucket with both text and number prices', async () => {
+        const rows = ['9', '10', 9.5, 2].map((high, i) => [start + i * M, 1, high, 1, 1, 1])
+        await run(`let a = sym('1D'); Spline(a.high[0])`, rows)
+        // Each pass over the bucket compares the text values with the previous result
+        expect(output().map((row: any[]) => row[1])).toEqual([undefined, '9', 9.5, '10'])
+    })
+
+    it('samples edits of arrays owned by the script', async () => {
+        const rows = Array.from({ length: 10 }, (_, i) => candle(i))
+        await run(
+            `
+            shared.own = shared.own || []
+            shared.own.push([t, 1, 1, 1, 1, 1])
+            if (iter > 2) shared.own[iter - 2][5] += 1
+            let a = sym(shared.own, { tf: '1D' })
+            Spline(a.vol[0])
+        `,
+            rows
+        )
+        expect(
+            output()
+                .slice(1)
+                .map((row: any[]) => row[1])
+        ).toEqual([2, 3, 5, 7, 9, 11, 13, 15, 17])
+    })
+
+    it('passes a complete copy of the window to a custom aggregation', async () => {
+        const rows = Array.from({ length: 1500 }, (_, i) => candle(i))
+        await run(
+            `
+            let a = sym('1D', { aggtype: x => {
+                const result = x.length * 1e6 + x[x.length - 1][4]
+                x.length = 0
+                return result
+            } })
+            Spline(a.close[0])
+        `,
+            rows.map(counted)
+        )
+        expect(reads / rows.length).toBeLessThan(100)
+        for (let i = 1; i < rows.length; i++) {
+            expect(output()[i][1]).toBe(((i % 1440) + 1) * 1e6 + rows[i][4])
+        }
+        const revised = [...rows[1499].slice(0, 4), 5, 1]
+        update(revised)
+        expect(output().at(-1)[1]).toBe(60 * 1e6 + 5)
+    })
+})

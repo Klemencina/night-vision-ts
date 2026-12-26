@@ -1965,6 +1965,58 @@ test('the worker combines rapid indicator edits during a history calculation', a
     assert.ok(Math.abs(result.actual - result.expected) < 1e-8, JSON.stringify(result))
 })
 
+test('the worker keeps higher timeframe candles current through history and live updates', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(3000)
+        const daily = `// Navy ~ 0.2-lite
+[INDICATOR name=Daily, version=1.0.0]
+[UPDATE]
+let a = sym('1D')
+Splines([a.open[0], a.high[0], a.low[0], a.close[0], a.vol[0]])
+`
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            scripts: [{ code: daily }],
+            data: {
+                panes: [
+                    { overlays: [{ type: 'Candles', data: [] }], scripts: [{ type: 'Daily' }] }
+                ]
+            }
+        })
+        window.chart = chart
+        await chart.setSeries(rows.map(row => row.slice()))
+        const day = 86400000
+        const expected = t => {
+            const sub = rows.filter(row => row[0] <= t && row[0] >= t - (t % day))
+            return [
+                t,
+                sub[0][1],
+                Math.max(...sub.map(row => row[2])),
+                Math.min(...sub.map(row => row[3])),
+                sub.at(-1)[4],
+                sub.reduce((sum, row) => sum + row[5], 0)
+            ]
+        }
+        const checks = []
+        const check = i => checks.push([window.indicator().data[i], expected(rows[i][0])])
+        ;[1, 1439, 1440, 2000, 2999].forEach(check)
+        const [last] = rows.at(-1)
+        rows[2999] = [last, 3000, 3500, 2900, 3100, 7]
+        await chart.updateCandle(rows[2999].slice())
+        check(2999)
+        rows.push([last + 60000, 3100, 3600, 3000, 3200, 8])
+        await chart.updateCandle(rows[3000].slice())
+        check(3000)
+        chart.destroy()
+        return checks
+    })
+    assert.equal(result.length, 7)
+    for (const [actual, expected] of result) assert.deepEqual(actual, expected)
+})
+
 test('dense translucent candles keep gaps and color at double pixel density', async t => {
     const page = await openChartPage(t, 2)
     const result = await page.evaluate(async () => {
