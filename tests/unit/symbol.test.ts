@@ -202,4 +202,62 @@ describe('higher timeframe symbols', () => {
             aggregate(rows.slice(0, 30), start, start + DAY).slice(3)
         )
     })
+
+    it('reads each field of a script row once and in order', async () => {
+        const log: string[] = []
+        const names = ['time', 'open', 'high', 'low', 'close', 'vol']
+        const row = (i: number) => {
+            const target: any[] = [start + i * M, 1, 0, 1, 1, 1]
+            names.forEach((name, k) => {
+                const value = target[k]
+                Object.defineProperty(target, k, {
+                    get: () => {
+                        log.push(name + i)
+                        // A different value on every read, and a view of the unfinished candle
+                        if (k === 2) return log.filter(x => x === name + i).length + 10
+                        if (k === 5 && sym) seen.push(sym.high[0], sym.close[0])
+                        return value
+                    }
+                })
+            })
+            return target
+        }
+        let sym: Sym | undefined
+        const seen: number[] = []
+        se.data = { ohlcv: { id: 'ohlcv', data: [candle(0)] } } as any
+        const rows = [row(0), row(1), row(2)]
+        sym = new Sym(rows, { id: 'own', tf: '1D' })
+        log.length = 0
+        sym.update(null, start + 2 * M)
+
+        // Skip the timestamps read to find the first row
+        expect(log.slice(log.indexOf('open0') - 1)).toEqual(
+            [0, 1, 2].flatMap(i => names.map(name => name + i))
+        )
+        expect(sym.high[0]).toBe(11)
+        expect(seen).toEqual([11, 1, 11, 1, 11, 1])
+    })
+
+    it('stops at the field that throws', async () => {
+        se.data = { ohlcv: { id: 'ohlcv', data: [candle(0)] } } as any
+        for (const [field, expected] of [
+            [1, [1, 5, 5, 5, 5]],
+            [2, [1, 5, 5, 5, 5]],
+            [3, [1, 9, 5, 5, 5]],
+            [4, [1, 9, 2, 5, 5]],
+            [5, [1, 9, 2, 6, 5]]
+        ] as [number, number[]][]) {
+            const broken = [start + M, 7, 9, 2, 6, 3]
+            Object.defineProperty(broken, field, {
+                get: () => {
+                    throw new Error('broken')
+                }
+            })
+            const sym = new Sym([[start, 1, 5, 5, 5, 5], broken], { id: 'own', tf: '1D' })
+            expect(() => sym.update(null, start + M)).toThrow('broken')
+            expect([sym.open[0], sym.high[0], sym.low[0], sym.close[0], sym.vol[0]]).toEqual(
+                expected
+            )
+        }
+    })
 })

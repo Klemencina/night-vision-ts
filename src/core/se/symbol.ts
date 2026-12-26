@@ -179,29 +179,23 @@ export default class Sym {
         return true
     }
 
-    // Same result as calling the samplers for each row, without the calls
+    // Same reads and writes as calling the samplers for each row, without the calls
     private sample_rest(i: number, t1: number): void {
         const data = this.data as any[]
-        const { time, high, low, close, vol } = this.idx
-        let h = this.high[0]
-        let l = this.low[0]
-        let c = this.close[0]
-        let v = this.vol[0]
-        try {
-            for (; i < data.length; i++) {
-                const dp = data[i]
-                if (dp[time] >= t1) break
-                if (dp[high] > h) h = dp[high]
-                if (dp[low] < l) l = dp[low]
-                c = dp[close]
-                v += dp[vol]
-            }
-        } finally {
-            // Keep the rows before a broken one
-            this.high[0] = h
-            this.low[0] = l
-            this.close[0] = c
-            this.vol[0] = v
+        const idx = this.idx
+        const { high, low, close, vol } = this
+        for (; i < data.length; i++) {
+            const dp = data[i]
+            if (dp[idx.time] >= t1) break
+            // Rows of a script can have getters, read each field once and in order
+            void dp[idx.open]
+            const h = dp[idx.high]
+            if (h > high[0]) high[0] = h
+            const l = dp[idx.low]
+            if (l < low[0]) low[0] = l
+            close[0] = dp[idx.close]
+            const v = dp[idx.vol]
+            vol[0] += v
         }
     }
 
