@@ -5,20 +5,13 @@ import Sym from '../../src/core/se/symbol'
 const M = 60000
 const DAY = 1440 * M
 const start = Date.UTC(2024, 0, 1)
-let reads = 0
+let calls = 0
 
 // Volumes of mixed magnitude, their sum depends on the order
 const candle = (i: number, time = start + i * M): any[] => {
     const close = 100 + 10 * Math.sin(i / 50) + Math.cos(i * 3)
     return [time, close - 0.5, close + 1, close - 1, close, (i % 7) * 0.1 + (i % 11 ? 0 : 1e9)]
 }
-const counted = (row: any[]) =>
-    new Proxy(row, {
-        get(target, key) {
-            reads++
-            return Reflect.get(target, key)
-        }
-    })
 const output = () => (self as any).paneStruct[0].overlays[0].data
 const update = (...rows: any[][]) => se.update(rows, { data: { id: 'tick' } })
 
@@ -41,10 +34,23 @@ function aggregate(rows: any[][], from: number, to: number) {
     ]
 }
 
+vi.mock('../../src/core/se/sampler', async load => {
+    const { default: Sampler } = await load<typeof import('../../src/core/se/sampler')>()
+    return {
+        default: (type: string, auto?: boolean) => {
+            const sample = Sampler(type, auto)
+            return function (this: any, x: number, t?: number) {
+                calls++
+                sample.call(this, x, t)
+            }
+        }
+    }
+})
+
 const OHLCV = 'Spline([a.open[0], a.high[0], a.low[0], a.close[0], a.vol[0]])'
 
 beforeEach(() => {
-    reads = 0
+    calls = 0
     Object.assign(se, {
         data: {},
         map: {},
@@ -67,13 +73,13 @@ beforeEach(() => {
 })
 
 describe('higher timeframe symbols', () => {
-    it('matches a full aggregation on every candle without reading the bucket again', async () => {
+    it('matches a full aggregation on every candle with one sampler pass', async () => {
         // Two days with a gap
         const rows = Array.from({ length: 2880 }, (_, i) => candle(i)).filter(
             (_, i) => i < 700 || i > 900
         )
-        await run(`let a = sym('1D'); ${OHLCV}`, rows.map(counted))
-        const historyReads = reads
+        await run(`let a = sym('1D'); ${OHLCV}`, rows)
+        const historyCalls = calls
 
         // The symbol is created on the first candle and sampled from the second
         expect(output()[0].slice(1)).toEqual(Array(5).fill(undefined))
@@ -81,26 +87,23 @@ describe('higher timeframe symbols', () => {
             const t = rows[i][0]
             expect(output()[i]).toEqual([t, ...aggregate(rows, t - (t % DAY), t + M)])
         }
-        expect(historyReads / rows.length).toBeLessThan(100)
+        expect(historyCalls).toBe(5 * (rows.length - 1))
     })
 
-    it('streams revisions and new candles without reading the bucket again', async () => {
+    it('streams revisions and new candles with one sampler pass', async () => {
         const rows = Array.from({ length: 1400 }, (_, i) => candle(i))
-        await run(`let a = sym('1D'); ${OHLCV}`, rows.map(counted))
-        reads = 0
+        await run(`let a = sym('1D'); ${OHLCV}`, rows.slice())
+        calls = 0
         const revised = [...rows[1399].slice(0, 4), 104, 0.7]
-        update(counted(revised))
+        update(revised)
         rows[1399] = revised
         expect(output().at(-1).slice(1)).toEqual(aggregate(rows, start, start + DAY))
-        update(
-            counted([...revised.slice(0, 4), 103, 0.3]),
-            counted(candle(1400)),
-            counted(candle(1401))
-        )
+        update([...revised.slice(0, 4), 103, 0.3], candle(1400), candle(1401))
         rows[1399] = [...revised.slice(0, 4), 103, 0.3]
         rows.push(candle(1400), candle(1401))
         expect(output().at(-1).slice(1)).toEqual(aggregate(rows, start, start + DAY))
-        expect(reads).toBeLessThan(500)
+        // Five samplers, for one revision and two passes per appended candle
+        expect(calls).toBeLessThanOrEqual(5 * 6)
 
         update(candle(1440))
         expect(output().at(-1).slice(1)).toEqual(candle(1440).slice(1))
@@ -124,7 +127,7 @@ describe('higher timeframe symbols', () => {
         expect(output().at(-1).slice(1)).toEqual(at(start + 300 * M))
     })
 
-    it('resamples the bucket when the window moves or the script changes a value', async () => {
+    it('samples the bucket when the window moves or the script changes a value', async () => {
         const rows = Array.from({ length: 200 }, (_, i) => candle(i))
         await run(
             `
@@ -144,7 +147,7 @@ describe('higher timeframe symbols', () => {
         }
     })
 
-    it('resamples a bucket with both text and number prices', async () => {
+    it('samples a bucket with both text and number prices', async () => {
         const rows = ['9', '10', 9.5, 2].map((high, i) => [start + i * M, 1, high, 1, 1, 1])
         await run(`let a = sym('1D'); Spline(a.high[0])`, rows)
         // Each pass over the bucket compares the text values with the previous result
@@ -170,25 +173,33 @@ describe('higher timeframe symbols', () => {
         ).toEqual([2, 3, 5, 7, 9, 11, 13, 15, 17])
     })
 
-    it('passes a complete copy of the window to a custom aggregation', async () => {
-        const rows = Array.from({ length: 1500 }, (_, i) => candle(i))
+    it('samples edits of older chart candles', async () => {
+        const rows = Array.from({ length: 200 }, (_, i) => candle(i))
         await run(
             `
-            let a = sym('1D', { aggtype: x => {
-                const result = x.length * 1e6 + x[x.length - 1][4]
-                x.length = 0
-                return result
-            } })
-            Spline(a.close[0])
+            if (iter % 10 === 0 && iter > 90) ohlcv[iter - 90][5] += 7
+            let a = sym('1D')
+            ${OHLCV}
         `,
-            rows.map(counted)
+            rows
         )
-        expect(reads / rows.length).toBeLessThan(100)
-        for (let i = 1; i < rows.length; i++) {
-            expect(output()[i][1]).toBe(((i % 1440) + 1) * 1e6 + rows[i][4])
-        }
-        const revised = [...rows[1499].slice(0, 4), 5, 1]
-        update(revised)
-        expect(output().at(-1)[1]).toBe(60 * 1e6 + 5)
+        // The last row sees every edit made on the way
+        expect(output().at(-1).slice(1)).toEqual(aggregate(rows, start, start + DAY))
+        expect(output()[150][5]).not.toBe(candle(150)[5])
+        rows[20][4] = 1
+        rows[21][3] = -5
+        update([...rows[199]])
+        expect(output().at(-1).slice(1)).toEqual(aggregate(rows, start, start + DAY))
+    })
+
+    it('keeps the rows before a broken one', async () => {
+        const rows = Array.from({ length: 50 }, (_, i) => candle(i))
+        await run(`let a = sym('1D'); ${OHLCV}`, rows)
+        const sym = Object.values((self as any).paneStruct[0].scripts[0].env.syms)[0] as Sym
+        rows[30] = null as any
+        expect(() => sym.update(null, se.t)).toThrow()
+        expect([sym.close[0], sym.vol[0]]).toEqual(
+            aggregate(rows.slice(0, 30), start, start + DAY).slice(3)
+        )
     })
 })
