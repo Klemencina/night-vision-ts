@@ -25,6 +25,18 @@ interface TagProps {
     [key: string]: string
 }
 
+export interface OverlayCode {
+    code: string
+    staticCode: string
+    flags: string
+}
+
+// Create new functions from the parsed code
+export function compileOverlay({ code, staticCode, flags }: OverlayCode) {
+    const { wrapStatic, wrapTheCode } = ParserOV.prototype
+    return { static: wrapStatic(staticCode), prefab: wrapTheCode(code, flags) }
+}
+
 export default class ParserOV {
     tagProps: TagProps
     src: string
@@ -60,13 +72,9 @@ export default class ParserOV {
         
         this.staticCode = tools.extractStaticBlocks(code)
         this.code = this.renameStatic(code)
-        this.compile()
-    }
-
-    // Create new functions from the parsed code
-    compile(): void {
-        this.static = this.wrapStatic(this.staticCode)
-        this.prefab = this.wrapTheCode(this.code, this.flags)
+        const compiled = compileOverlay(this)
+        this.static = compiled.static
+        this.prefab = compiled.prefab
     }
 
     prepFuncions1(code: string): string {

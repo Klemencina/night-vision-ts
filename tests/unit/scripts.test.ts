@@ -22,8 +22,17 @@ async function setup() {
             }
         } }
     })
+    // Records what the shared cache holds for each overlay
+    const cached: any[] = []
+    vi.doMock('../../src/core/navy/parserOv', async original => {
+        const module = await original<any>()
+        return { ...module, compileOverlay: (ov: any) => {
+            cached.push(ov)
+            return module.compileOverlay(ov)
+        } }
+    })
     const { Scripts } = await import('../../src/core/scripts')
-    return { parsers, Scripts }
+    return { parsers, cached, Scripts }
 }
 
 function deepFreeze(value: any): void {
@@ -41,6 +50,7 @@ describe('shared built-in scripts', () => {
     })
     afterEach(() => {
         vi.doUnmock('../../src/core/navy/parser')
+        vi.doUnmock('../../src/core/navy/parserOv')
         vi.restoreAllMocks()
     })
 
@@ -85,21 +95,19 @@ describe('shared built-in scripts', () => {
         expect(error).not.toHaveBeenCalled()
     })
 
-    it('never writes to the shared parse result', async () => {
-        const { parsers, Scripts } = await setup()
-        await new Scripts('a').init()
-        for (const parser of parsers) {
-            for (const ov of parser.overlays) {
-                deepFreeze(ov.tagProps)
-                for (const key of ['tagProps', 'src', 'flags', 'code', 'staticCode']) {
-                    expect(ov[key]).toBeDefined()
-                    Object.defineProperty(ov, key, { writable: false })
-                }
-            }
-            deepFreeze(parser.indicators)
-            Object.freeze(parser.overlays)
-            Object.freeze(parser)
+    it('shares only parsed text and never writes to it', async () => {
+        const { parsers, cached, Scripts } = await setup()
+        const first = new Scripts('a')
+        await first.init()
+        await first.init()
+        expect(cached.map(ov => ov.tagProps.name)).toEqual(Object.keys(first.prefabs))
+        for (const ov of cached) {
+            // Compiled `static` and `prefab` objects would outlive their chart
+            expect(Object.keys(ov)).toEqual(['tagProps', 'code', 'staticCode', 'flags'])
+            expect([ov.code, ov.staticCode, ov.flags].map(x => typeof x)).toEqual(Array(3).fill('string'))
+            deepFreeze(ov)
         }
+        for (const parser of parsers) deepFreeze(parser.indicators)
         const scripts = new Scripts('b')
         await scripts.init()
         // A frozen object would throw if a chart received it instead of a copy

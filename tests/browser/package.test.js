@@ -1921,6 +1921,44 @@ draw(ctx) { }
     assert.deepEqual(result, { same: [true, true, false, true, true], sma: true })
 })
 
+test('a destroyed chart and its edited scripts are garbage collected', {
+    skip: browserName !== 'chromium'
+}, async t => {
+    const page = await openChartPage(t)
+    // The first chart parses the scripts and the second one uses the shared result
+    await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        window.refs = []
+        for (let i = 0; i < 2; i++) {
+            const root = document.body.appendChild(document.createElement('div'))
+            const chart = new NightVision(root, {
+                width: 600,
+                height: 300,
+                data: { panes: [{ overlays: [{ type: 'Candles', data: window.sampleRows() }] }] }
+            })
+            await Promise.resolve()
+            await chart.comp.getChart().whenReady()
+            const { prefabs, iScripts } = chart.scriptHub
+            const buffer = new Uint8Array(1024 * 1024)
+            prefabs.Candles.static.yRange = () => [buffer[0], chart.data.panes.length]
+            const { static: statics, make } = prefabs.Candles
+            window.refs.push([chart, buffer, statics, make, iScripts.SMA].map(x => new WeakRef(x)))
+            chart.destroy()
+            root.remove()
+        }
+    })
+    const session = await page.context().newCDPSession(page)
+    let alive
+    for (let i = 0; i < 20; i++) {
+        await page.waitForTimeout(100)
+        await session.send('HeapProfiler.collectGarbage')
+        alive = await page.evaluate(() => window.refs.map(refs => refs.map(ref => !!ref.deref())))
+        if (!alive.flat().includes(true)) break
+    }
+    const released = Array(5).fill(false)
+    assert.deepEqual(alive, [released, released])
+})
+
 test('loads current history when adding an indicator after local candle updates', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {
