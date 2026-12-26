@@ -26,10 +26,36 @@ describe('numeric worker transfers', () => {
             [i, -0, NaN, -Infinity, 4, 5, 6].slice(0, i < 900 ? width : 5 + i % 3)
         )
         const packed = packCandles(rows.map(row => new Proxy(row, {})))!
+        for (const i of [900, 901, 902, 1023]) {
+            expect(packed.values[i * 8]).toBe(rows[i].length)
+            expect(packed.values[i * 8 + 1]).toBe(i)
+        }
         const result = unpackCandles(structuredClone(packed, { transfer: [packed.values.buffer] }))
         expect(result).toStrictEqual(rows)
         expect(result[900]).not.toBe(rows[900])
         expect(packRows(rows)).toBeNull()
+    })
+
+    it('packs mixed candles starting at 1024 rows', () => {
+        const rows = Array.from({ length: 1023 }, (_, i) => [i, 1, 2, 3, 4])
+        rows[1].push(5)
+        expect(packCandles(rows)).toBeNull()
+        rows.push([1023, 1, 2, 3, 4])
+        expect(packCandles(rows)?.width).toBe(0)
+    })
+
+    it('does not rescan history when the last candle has undefined volume', () => {
+        const rows: unknown[] = Array.from({ length: 1024 }, (_, i) => [i, 1, 2, 3, 4])
+        let reads = 0
+        rows[500] = new Proxy([500, 1, 2, 3, 4], {
+            get(row, key) {
+                if (key === '0') reads++
+                return Reflect.get(row, key)
+            }
+        })
+        rows[1023] = [1023, 1, 2, 3, 4, undefined]
+        expect(packCandles(rows)).toBeNull()
+        expect(reads).toBe(1)
     })
 
     it('keeps irregular candles on the clone path even after a width change', () => {
