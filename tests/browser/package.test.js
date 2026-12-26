@@ -1909,14 +1909,14 @@ test('caches the idle range tool and refreshes measurements across gaps', async 
     })
 })
 
-test('a candle batch matches a full calculation for every built-in indicator', async t => {
+test('a candle batch matches a full calculation for the independent built-in indicators', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {
         window.createChart()
         const chart = window.chart
         await chart.batch(batch => {
             for (const type of Object.keys(chart.scriptHub.iScripts)) {
-                if (type !== 'SMA') batch.addIndicator(0, { type })
+                if (type !== 'SMA' && type !== 'MFI') batch.addIndicator(0, { type })
             }
         })
         const output = () => chart.hub.allOverlays().filter(ov => ov.prod)
@@ -1945,6 +1945,43 @@ test('a candle batch matches a full calculation for every built-in indicator', a
     assert.deepEqual(result.calls, ['update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts'])
     assert.deepEqual(result.incremental, result.full)
     assert.equal(result.precision, 1)
+})
+
+test('recalculates batches after historical edits, script changes or a stale worker', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        window.createChart()
+        const chart = window.chart
+        await chart.setSeries(window.sampleRows(1500))
+        const calls = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            calls.push(type)
+            return exec(type, data)
+        }
+        const append = () => chart.batch(b => b.updateCandle([chart.hub.mainOv.data.at(-1)[0] + 60000, 1, 2, 0, 1, 1]))
+        chart.hub.mainOv.data[4][4]++
+        await append()
+        const corrected = window.indicator().data[4][1]
+        chart.hub.panes()[0].scripts[0].props.length = 3
+        await append()
+        const shorter = window.indicator().data[4][1]
+        // Bypass the client's revision counter. Only the worker sees this replacement.
+        chart.ww.worker.postMessage({ type: 'upload-data', id: 'foreign', data: {
+            meta: { tf: 60000, range: [] }, dss: { ohlcv: window.sampleRows(1502) }
+        } })
+        await append()
+        await append()
+        const rows = chart.hub.mainOv.data
+        const avg = from => rows.slice(from, 5).reduce((sum, row) => sum + row[4], 0) / (5 - from)
+        const output = window.indicator().data
+        chart.destroy()
+        return { calls, corrected, shorter, expected: [avg(0), avg(2)], last: output.at(-1), row: rows.at(-1) }
+    })
+    assert.deepEqual(result.calls, ['upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts',
+        'update-data', 'upload-data', 'exec-all-scripts', 'update-data'])
+    assert.deepEqual([result.corrected, result.shorter], result.expected)
+    assert.deepEqual(result.last, [result.row[0], 1])
 })
 
 test('loads current history when adding an indicator after local candle updates', async t => {

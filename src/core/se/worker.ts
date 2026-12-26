@@ -16,6 +16,7 @@ interface WorkerMessage {
     ids?: string[]
     data: {
         type: string
+        revision?: number
         id?: string
         data: any
     }
@@ -66,7 +67,15 @@ function complete(e: WorkerMessage, type: string): void {
     for (const id of e.ids || []) self.postMessage({ type, id, data: {} })
 }
 
+// Only a successful upload followed by its calculation, or an accepted
+// batch, can establish the next base. Consume it before any command can fail.
+let uploaded: number | undefined
+let calculated: number | undefined
+
 async function handleMessage(e: WorkerMessage): Promise<void> {
+    const upload = uploaded
+    const base = calculated
+    uploaded = calculated = undefined
     switch (e.data.type) {
         case 'upload-scripts':
             ;(self as any).scriptLib = e.data.data
@@ -77,7 +86,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             se.range = e.data.data.range
             complete(e, 'send-meta-info-done')
             break
-        case 'upload-data':
+        case 'upload-data': {
             se.tf = u.tf_from_str(e.data.data.meta.tf)
             se.range = e.data.data.meta.range
             for (var id in e.data.data.dss) {
@@ -86,14 +95,42 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            se.send('data-uploaded', {}, e.data.id)
+            // The engine now owns unpacked rows. Return the original buffer for
+            // exact comparisons on edits without packing the chart data twice.
+            const history = e.data.data.dss.ohlcv
+            if (e.data.data.snapshot && history?.values instanceof Float64Array &&
+                (self as any).scriptLib.builtinsOnly && !Object.keys(se.mods).length &&
+                Object.keys(se.data).length === 1) {
+                uploaded = e.data.revision
+                self.postMessage({ type: 'data-uploaded', id: e.data.id, data: { history } },
+                    { transfer: [history.values.buffer] })
+            } else {
+                se.send('data-uploaded', {}, e.data.id)
+            }
             break
+        }
         case 'exec-all-scripts':
             ;(self as any).paneStruct = e.data.data
             await se.exec_all()
+            if (upload !== undefined && e.data.revision === upload + 1 && e.ids?.length === 1) {
+                calculated = e.data.revision
+            }
             complete(e, 'exec-all-scripts-done')
             break
         case 'update-data':
+            if (e.data.data.batch) {
+                const expected = e.data.data.batch
+                const rows = se.data.ohlcv?.data as number[][] | undefined
+                if (base === undefined || expected.revision !== base || e.data.revision !== base + 1 ||
+                    !rows || rows.length !== expected.length || rows.at(-1)?.[0] !== expected.time ||
+                    !se.shared || se.running) {
+                    self.postMessage({ type: 'overlay-update', id: e.data.id, data: null })
+                    break
+                }
+                se.update(e.data.data.ohlcv, e)
+                calculated = e.data.revision
+                break
+            }
             DatasetWW.update_all(se, e.data.data)
             if (e.data.data.ohlcv) {
                 se.update(e.data.data.ohlcv, e)

@@ -109,9 +109,12 @@ unchanged series retain their arrays. Once the draft is applied, worker failures
 reject the batch and leave the edited data available for inspection or retry.
 
 When a batch only calls `updateCandle()`, the chart can update built-in indicators
-using the changed candles. It recalculates indicators in full for custom scripts,
-range resets, changes to the timeframe or inferred precision, and batches that mix
-candle updates with other edits. Structural edits also trigger a full recalculation.
+using the changed candles. It verifies the previous history against a numeric
+snapshot of up to 64 MiB per chart. If the history changed or no matching snapshot
+is available, the chart recalculates indicators in full. It also does this for MFI,
+custom scripts, range resets, changes to the timeframe or inferred precision, and
+batches that mix candle updates with other edits. Structural edits also trigger a
+full recalculation.
 
 Presentation and auxiliary-point edits refresh once without running indicators.
 Empty batches do not refresh. Batches share the normal data queue, so other API

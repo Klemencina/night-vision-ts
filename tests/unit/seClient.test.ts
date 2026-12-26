@@ -1,3 +1,4 @@
+import { packRows } from '../../src/core/se/rowTransfer'
 import { describe, expect, it, vi } from 'vitest'
 import SeClients, { SeClient } from '../../src/core/se/seClient'
 import DataHub, { Overlay } from '../../src/core/dataHub'
@@ -81,12 +82,18 @@ describe('indicator history uploads', () => {
     })
 
     it('requires a completed calculation before reusing indicator history', async () => {
-        const exec = vi.fn().mockResolvedValue({})
-        const client = new SeClient('batch-history', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
         const main = { uuid: 'candles', data: [[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]] }
-        const pane = { id: 0, uuid: 'main', scripts: [{ type: 'SMA' }], overlays: [main] }
+        const output = { uuid: 'line', prod: 'sma', data: [[0, 1], [60000, 1]] }
+        const pane = { id: 0, uuid: 'main', scripts: [{ uuid: 'sma', type: 'SMA', props: {}, settings: {} }],
+            overlays: [main, output] }
+        const exec = vi.fn(async (type: string) => {
+            ww.revision++
+            return type === 'upload-data' ? { history: packRows(main.data, 1) } : {}
+        })
+        const ww = { revision: 0, onevent: vi.fn(), exec }
+        const client = new SeClient('batch-history', { ww, update: vi.fn() })
         const scan = { tf: 60000 }
-        client.setRefs({ mainOv: main, panes: () => [pane], allOverlays: () => [main] }, scan)
+        client.setRefs({ mainOv: main, panes: () => [pane], allOverlays: () => pane.overlays }, scan)
         await client.uploadAndExec()
         const upload = client.uploadAndExec()
         expect(SeClient.updateBatch(client, main, 1)).toBeUndefined()
@@ -94,6 +101,7 @@ describe('indicator history uploads', () => {
         scan.tf = 30000
         expect(SeClient.updateBatch(client, main, 1)).toBeUndefined()
         scan.tf = 60000
+        await client.uploadAndExec()
         exec.mockRejectedValueOnce(new Error('worker failed'))
         await expect(SeClient.updateBatch(client, main, 1)).rejects.toThrow('worker failed')
         expect(SeClient.updateBatch(client, main, 1)).toBeUndefined()
