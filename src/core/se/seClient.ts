@@ -54,7 +54,17 @@ function scriptKeys(panes: Pane[]): Map<string, string> | undefined {
     return keys
 }
 
+// A restored layout can replace every pane object, even when it describes
+// the same scripts. Only reuse across mounts with the same ordered producers.
+function scriptLayout(panes: Pane[]): string {
+    return JSON.stringify(panes.map(pane => [
+        pane.uuid, pane.scripts?.map(s => [s.uuid, s.type, s.settings?.execOrder ?? 1])
+    ]))
+}
+
 interface EditBase {
+    layout: string
+    indexBased: boolean
     revision: number
     main: string
     tf: number
@@ -197,7 +207,7 @@ class SeClient {
         }
     }
 
-    async uploadAndExec(edit = false): Promise<void> {
+    async uploadAndExec(edit: boolean | 'mount' = false): Promise<void> {
         const base = this.editBase
         this.editBase = undefined
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
@@ -209,14 +219,18 @@ class SeClient {
         const ww = this.ww
         const main = this.hub?.mainOv
         const tf = this.scan?.tf
+        const indexBased = this.hub?.indexBased
         const revision = ww?.revision
         let keys = hasScripts && main?.uuid && HistorySnapshot.fits(main.data)
             ? scriptKeys(this.hub.panes()) : undefined
         const precision = keys ? candlePrecision(main.data) : 0
         let history: HistorySnapshot | undefined
+        let layout = keys ? scriptLayout(this.hub.panes()) : undefined
         let commands = 2
         if (edit && ww && keys && base && base.revision === revision &&
-            base.main === main.uuid && base.tf === tf && base.history.matches(main.data)) {
+            base.main === main.uuid && base.tf === tf && base.indexBased === indexBased &&
+            (edit !== 'mount' || base.layout === layout) &&
+            base.history.matches(main.data)) {
             commands = 1
             history = base.history
             const keep: string[] = []
@@ -233,17 +247,22 @@ class SeClient {
             const packed = await this.sendData(!hasScripts, !!keys)
             if (packed) history = new HistorySnapshot(packed)
             // Definitions can change while the upload is pending.
-            if (history) keys = scriptKeys(this.hub.panes())
+            if (history) {
+                keys = scriptKeys(this.hub.panes())
+                layout = keys ? scriptLayout(this.hub.panes()) : undefined
+            }
             await this.execScripts()
         }
         // Every command advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.
-        if (history && keys && revision !== undefined && ww?.revision === revision + commands) {
+        if (history && keys && layout && revision !== undefined && ww?.revision === revision + commands) {
             const rows = new Map<string, number[][]>()
             for (const ov of this.hub.allOverlays()) {
                 if (ov.prod) rows.set(ov.uuid, ov.data)
             }
-            this.editBase = { revision: ww.revision, main: main.uuid, tf, history, precision, keys, rows }
+            this.editBase = {
+                revision: ww.revision, main: main.uuid, tf, indexBased, layout, history, precision, keys, rows
+            }
         }
     }
 

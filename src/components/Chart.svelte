@@ -147,7 +147,7 @@
         try {
             if (props.scriptsReady) await props.scriptsReady
             if (disposed) return
-            await hub.loadScripts(true)
+            await hub.loadScripts(true, 'mount')
             if (disposed) return
             scan.updatePanesHash()
             layout = new Layout(chartProps, hub, meta)

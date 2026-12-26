@@ -212,6 +212,37 @@ describe('selective indicator edits', () => {
         expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
     })
 
+    it('checks the ordered layout and index mode before reusing a mount', async () => {
+        const { client, ww, scripts, panes, main } = setup()
+        await client.uploadAndExec('mount')
+        const remount = async () => {
+            ww.exec.mockClear()
+            await client.uploadAndExec('mount')
+            return ww.exec.mock.calls.map(([type]) => type)
+        }
+        const full = ['upload-data', 'exec-all-scripts']
+        expect(await remount()).toEqual(['edit-scripts'])
+        expect(ww.exec.mock.calls[0][1].keep).toEqual(['a', 'b'])
+        scripts[1].props.length++
+        expect(await remount()).toEqual(['edit-scripts'])
+        expect(ww.exec.mock.calls[0][1].keep).toEqual(['a'])
+        scripts.reverse()
+        expect(await remount()).toEqual(full)
+        panes.reverse()
+        expect(await remount()).toEqual(full)
+        scripts.pop()
+        expect(await remount()).toEqual(full)
+        client.hub.indexBased = true
+        expect(await remount()).toEqual(full)
+        expect(await remount()).toEqual(['edit-scripts'])
+        client.scan.tf *= 2
+        expect(await remount()).toEqual(full)
+        main.data[1][1]++
+        expect(await remount()).toEqual(full)
+        ww.revision++
+        expect(await remount()).toEqual(full)
+    })
+
     it('advances the base only after successful ticks and checks initialization precision on edits', async () => {
         const { client, ww, main } = setup()
         await client.uploadAndExec()

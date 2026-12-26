@@ -2382,3 +2382,123 @@ test('post-tick edits match a full run through repeated revisions, gaps and prec
     assert.deepEqual(result.live, result.full)
     assert.equal(result.precision, 3)
 })
+
+test('appearance remounts retain indicators and finish before queued candles', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const rows = window.indicator().data
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push([type, data.keep?.length ?? 0])
+            return exec(type, data)
+        }
+        chart.colors = { candleUp: '#123456' }
+        chart.colors = { candleUp: '#00ff00' }
+        const last = chart.hub.mainOv.data.at(-1)
+        await chart.updateCandle([last[0] + 60000, 101, 135, 95, 120, 4000])
+        for (const change of [{ showLogo: true }, { timezone: 2 }, { config: { CANDLE_TIME: false } }]) {
+            Object.assign(chart, change)
+            await chart.exportState()
+        }
+        const same = rows === window.indicator().data
+        const value = rows.at(-1)[1]
+        const expected = window.expectedSma()
+        chart.indexBased = true
+        await chart.exportState()
+        chart.colors = {}
+        await chart.exportState()
+        const recorded = commands.slice()
+        chart.colors = {}
+        const queued = chart.exportState().catch(error => error.name)
+        chart.destroy()
+        return { same, value, expected, recorded, error: await queued }
+    })
+    assert.deepEqual(result.recorded, [
+        ['edit-scripts', 1], ['update-data', 0],
+        ['edit-scripts', 1], ['edit-scripts', 1], ['edit-scripts', 1],
+        ['upload-data', 0], ['exec-all-scripts', 0], ['edit-scripts', 1]
+    ])
+    assert.equal(result.same, true)
+    assert.equal(result.value, result.expected)
+    assert.equal(result.error, 'AbortError')
+})
+
+test('layout imports restore rows by producer and recalculate only changed definitions', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        await chart.addIndicator(0, { type: 'SMA', props: { length: 10 } })
+        const state = await chart.exportState({ includeData: true })
+        const outputs = () => chart.hub.allOverlays().filter(ov => ov.prod).map(ov => ov.data)
+        const rows = outputs()
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push([type, data.keep?.length ?? 0])
+            return exec(type, data)
+        }
+        await chart.importState(state)
+        const same = outputs().every((data, i) => data === rows[i])
+        state.panes[0].scripts[1].props.length = 3
+        await chart.importState(state)
+        const changed = outputs().map((data, i) => data !== rows[i])
+        const last = chart.hub.mainOv.data.at(-1)
+        await chart.updateCandle([last[0], 101, 135, 95, 120, 4000])
+        const values = outputs().map(data => data.at(-1)[1])
+        const expected = [5, 3].map(n =>
+            chart.hub.mainOv.data.slice(-n).reduce((sum, row) => sum + row[4], 0) / n)
+        state.panes[0].overlays[0].data[1][4]++
+        await chart.importState(state)
+        state.panes[0].scripts.reverse()
+        await chart.importState(state)
+        const order = chart.hub.allOverlays().filter(ov => ov.prod).map(ov => ov.prod)
+        chart.destroy()
+        return { commands, same, changed, values, expected, order, ids: state.panes[0].scripts.map(s => s.uuid) }
+    })
+    assert.deepEqual(result.commands, [
+        ['edit-scripts', 2], ['edit-scripts', 1], ['update-data', 0],
+        ['upload-data', 0], ['exec-all-scripts', 0], ['upload-data', 0], ['exec-all-scripts', 0]
+    ])
+    assert.equal(result.same, true)
+    assert.deepEqual(result.changed, [false, true])
+    assert.deepEqual(result.values, result.expected)
+    assert.deepEqual(result.order, result.ids)
+})
+
+test('remount waits for replacement script code and never retains custom output', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        chart.scripts = [{ code: `
+            // Navy ~ 0.2-lite
+            [INDICATOR name=SMA, version=1.0.0]
+            [UPDATE]
+            Spline(close[0] * 2)
+        ` }]
+        chart.colors = {}
+        const state = await chart.exportState()
+        const rows = window.indicator().data
+        await chart.importState(state)
+        const replaced = rows !== window.indicator().data
+        const value = window.indicator().data.at(-1)[1]
+        const expected = chart.hub.mainOv.data.at(-1)[4] * 2
+        await chart.removeIndicator(0, 0)
+        const revision = chart.ww.revision
+        chart.showLogo = true
+        await chart.exportState()
+        const empty = !window.indicator() && revision === chart.ww.revision
+        chart.destroy()
+        return { replaced, value, expected, empty }
+    })
+    assert.equal(result.replaced, true)
+    assert.equal(result.value, result.expected)
+    assert.equal(result.empty, true)
+})
