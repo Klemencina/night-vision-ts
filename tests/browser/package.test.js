@@ -561,7 +561,7 @@ for (const format of ['esm', 'umd']) {
                     await page.waitForFunction(() => window.hasCandlePixels())
                 })
 
-                await t.test('returns only the changed indicator rows and preserves the visible range', async () => {
+                await t.test('updates indicators once per candle batch and preserves the visible range', async () => {
                     const result = await page.evaluate(async () => {
                         const chart = window.chart
                         const original = chart.hub.mainOv.data
@@ -569,10 +569,9 @@ for (const format of ['esm', 'umd']) {
                         const range = [...chart.range]
                         const exec = chart.ww.exec.bind(chart.ww)
                         const calls = []
-                        chart.ww.exec = async (type, data) => {
-                            const result = await exec(type, data)
-                            calls.push([type, result?.[0]?.overlays[0].data.length])
-                            return result
+                        chart.ww.exec = (type, data) => {
+                            calls.push(type)
+                            return exec(type, data)
                         }
                         try {
                             const time = original.at(-1)[0]
@@ -594,7 +593,7 @@ for (const format of ['esm', 'umd']) {
                             await chart.setSeries(original)
                         }
                     })
-                    assert.deepEqual(result.calls, [['update-data', 4], ['update-data', 2]])
+                    assert.deepEqual(result.calls, ['update-data', 'update-data'])
                     assert.deepEqual(result.after, result.range)
                     assert.equal(result.previousLength, result.originalLength)
                     assert.deepEqual(result.actual, result.expected)
@@ -2836,4 +2835,83 @@ test('remount falls back when a tick missed an output or a definition changed', 
     for (const [name, calls] of Object.entries(results)) {
         assert.deepEqual(calls, ['upload-data', 'exec-all-scripts'], name)
     }
+})
+
+for (const mode of ['fresh', 'reused', 'refused', 'superseded']) {
+    test(`a presentation batch preserves indicator results after a ${mode} data assignment`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(() => window.createChart())
+        await waitForChart(page)
+        const result = await page.evaluate(async mode => {
+            const chart = window.chart
+            const pane = chart.hub.panes()[0]
+            const data = rows => ({ panes: [{
+                uuid: pane.uuid,
+                overlays: [{ type: 'Candles', main: true, data: rows }],
+                scripts: [{ uuid: pane.scripts[0].uuid, type: 'SMA', props: { length: 5 } }]
+            }] })
+            const calls = []
+            const exec = chart.ww.exec.bind(chart.ww)
+            chart.ww.exec = (type, input) => {
+                calls.push(type)
+                return exec(type, input)
+            }
+            const rows = window.sampleRows(82)
+            if (mode === 'reused') {
+                const current = chart.data
+                chart.hub.mainOv.data.push(...rows.slice(-2))
+                chart.data = current
+                await chart.batch(b => b.updateOverlay(0, 0, { settings: { showLegend: false } }))
+            } else {
+                if (mode === 'refused') rows[4][4]++
+                chart.data = data(rows.slice(0, 81))
+                if (mode === 'superseded') chart.data = data(rows)
+                await chart.batch(b => b.updatePane(0, { settings: { height: 2 } }))
+            }
+            do {
+                await new Promise(resolve => setTimeout(resolve, 0))
+            } while (Object.keys(chart.ww.tasks).length)
+            const actual = window.indicator()?.data
+            const expected = chart.hub.mainOv.data.map(([time], i, input) => [time, i < 4 ? NaN :
+                input.slice(i - 4, i + 1).reduce((sum, row) => sum + row[4], 0) / 5])
+            chart.destroy()
+            return { calls, actual, expected }
+        }, mode)
+        assert.deepEqual(result.actual, result.expected)
+        assert.equal(result.actual.length, mode === 'reused' || mode === 'superseded' ? 82 : 81)
+        assert.equal(result.calls[0], 'update-data')
+        if (mode === 'refused') assert.deepEqual(result.calls, ['update-data', 'upload-data', 'exec-all-scripts'])
+    })
+}
+
+test('a verified refresh restores caller-edited indicator values in independent rows', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const rows = window.sampleRows(1500)
+        await chart.setSeries(rows)
+        const calls = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            calls.push(type)
+            return exec(type, input)
+        }
+        const original = window.indicator().data[50]
+        const expected = original[1]
+        original[1] *= 2
+        await chart.setSeries(rows)
+        const restored = window.indicator().data[50]
+        const value = restored[1]
+        restored[1] *= 2
+        await chart.batch(b => b.updateCandle(rows.at(-1)))
+        const current = window.indicator().data[50]
+        const independent = original !== restored && restored !== current
+        chart.destroy()
+        return { calls, independent, expected, values: [original[1], value, restored[1], current[1]] }
+    })
+    assert.deepEqual(result.calls, ['update-data', 'update-data'])
+    assert.ok(result.independent)
+    assert.deepEqual(result.values, [result.expected * 2, result.expected, result.expected * 2, result.expected])
 })

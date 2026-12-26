@@ -246,22 +246,8 @@ class SeClient {
             base.tf === tf && base.precision === precision && (edit ? base.main === main.uuid : sameSeries) &&
             packRows(main.data, 1)
         if (history && base && !edit && ww) {
-            const panes = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
-            if (this.hub.mainOv !== main) return
-            if (!panes || !this.outputsMatch(base)) return this.uploadAndExec()
-            for (const pane of panes) {
-                for (const ov of pane.overlays) {
-                    const rows = base.rows.get(ov.previous)
-                    if (!rows || Math.max(0, rows.length - 1) !== ov.start) return this.uploadAndExec()
-                    const copy = rows.slice()
-                    copy.length = ov.start
-                    for (const row of ov.data) copy.push(row)
-                    ov.data = copy
-                    delete ov.previous
-                    delete ov.start
-                }
-            }
-            this.onOverlayData(panes)
+            const result = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
+            if (!result?.applied) return this.uploadAndExec()
         } else if (history && base && keys && ww) {
             this.retainedRows = base.rows
             try {
