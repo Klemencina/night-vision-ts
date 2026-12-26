@@ -239,7 +239,7 @@ class SeClient {
             for (const pane of panes) {
                 for (const ov of pane.overlays) {
                     const rows = base.rows.get(ov.previous)
-                    if (!rows || rows.length < ov.start) return this.uploadAndExec()
+                    if (!rows || Math.max(0, rows.length - 1) !== ov.start) return this.uploadAndExec()
                     const copy = rows.slice()
                     copy.length = ov.start
                     for (const row of ov.data) copy.push(row)

@@ -2023,6 +2023,47 @@ test('live ticks, replacements and indicator edits share the latest output array
     assert.deepEqual(result.final, [90, result.final[2], result.final[2]])
 })
 
+test('a missing pane or replaced output during live ticks invalidates the next refresh', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const paneId = await chart.addPane()
+        await chart.addIndicator(paneId, { type: 'SMA', props: { length: 5 } })
+        const output = () => chart.hub.panes()[1].overlays.find(ov => ov.prod)
+        const rows = window.sampleRows(90)
+        const exec = chart.ww.exec.bind(chart.ww)
+        const calls = []
+        chart.ww.exec = (type, input) => {
+            calls.push(type)
+            return exec(type, input)
+        }
+        const results = []
+        for (const i of [80, 85]) {
+            const panes = chart.data.panes
+            const pane = panes[1]
+            if (i === 80) panes.pop()
+            else output().data = output().data.slice()
+            // The missed revision becomes part of the prefix after the append.
+            rows[i - 1][4]++
+            await chart.updateCandle(rows[i - 1])
+            await chart.updateCandle(rows[i])
+            if (i === 80) panes.push(pane)
+            calls.length = 0
+            await chart.batch(b => b.updateCandle(rows[i + 1]))
+            await chart.setSeries(rows.slice(0, i + 5))
+            results.push(structuredClone({ calls, actual: output().data, expected: window.indicator().data }))
+        }
+        chart.destroy()
+        return results
+    })
+    for (const { calls, actual, expected } of result) {
+        assert.deepEqual(actual, expected)
+        assert.deepEqual(calls, ['upload-data', 'exec-all-scripts', 'update-data'])
+    }
+})
+
 test('failed and overlapping ticks force a full batch refresh', async t => {
     const page = await openChartPage(t)
     await page.evaluate(() => window.createChart())
