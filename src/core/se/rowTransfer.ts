@@ -1,6 +1,6 @@
 // Worker messages can transfer a fresh numeric buffer without cloning every row.
 // The caller and the script engine both keep their original, mutable arrays.
-export interface PackedRows {
+interface PackedRows {
     width: number
     values: Float64Array<ArrayBuffer>
 }
@@ -36,67 +36,39 @@ export function unpackRows({ width, values }: PackedRows): number[][] {
     return rows
 }
 
-// Reuse the returned upload buffer. Grow in small blocks so the first append
-// to a million-row chart never has to copy the original history.
-const snapshotLimit = 64 * 1024 * 1024
-const blockRows = 1024
-
-export class HistorySnapshot {
-    private blocks: Float64Array[]
-    private used: number
-    private width: number
-
-    constructor({ width, values }: PackedRows) {
-        this.width = width
-        this.blocks = [values]
-        this.used = values.length
-    }
-
-    static fits(rows: number[][]): boolean {
-        return rows?.length >= 2 && Array.isArray(rows[0]) &&
-            rows.length * rows[0].length * Float64Array.BYTES_PER_ELEMENT <= snapshotLimit
-    }
-
-    // Mirror ScriptEngine.update: ignore older candles, replace the current
-    // candle, then append newer ones. Never copy unsent history into the base.
-    update(candles: number[][]): boolean {
-        const width = this.width
-        let block = this.blocks.at(-1)!
-        for (const row of candles) {
-            if (!Array.isArray(row) || row.length !== width || !Number.isFinite(row[0])) return false
-            const last = block[this.used - width]
-            if (!Number.isFinite(last)) return false
-            if (row[0] < last) continue
-            if (row[0] > last) {
-                if (this.used === block.length) {
-                    const bytes = this.blocks[0].byteLength + this.blocks.length * blockRows * width * 8
-                    if (bytes > snapshotLimit) return false
-                    block = new Float64Array(blockRows * width)
-                    this.blocks.push(block)
-                    this.used = 0
-                }
-                this.used += width
-            }
-            for (let j = 0; j < width; j++) {
-                if (typeof row[j] !== 'number') return false
-                block[this.used - width + j] = row[j]
-            }
+// Compare with the worker's own history. No hash collisions or persistent
+// client copy, even when a caller changed a candle in place between ticks.
+export function matchesRows(rows: number[][], { width, values }: PackedRows): boolean {
+    if (rows.length * width !== values.length) return false
+    let offset = 0
+    for (const row of rows) {
+        if (row.length !== width) return false
+        for (let j = 0; j < width; j++) {
+            if (!Object.is(row[j], values[offset++])) return false
         }
-        return true
     }
+    return true
+}
 
-    matches(rows: number[][]): boolean {
-        let i = 0
-        for (const block of this.blocks) {
-            const end = block === this.blocks.at(-1) ? this.used : block.length
-            for (let offset = 0; offset < end;) {
-                const row = rows[i++]
-                if (!Array.isArray(row) || row.length !== this.width) return false
-                for (let j = 0; j < this.width; j++) {
-                    if (!Object.is(row[j], block[offset++])) return false
-                }
-            }
+// A live update can revise the last candle and append later candles. Earlier
+// changes, including corrections made in place, require a historical run.
+export function changedTail(rows: number[][], { width, values }: PackedRows): number[][] | undefined {
+    if (!rows.length || rows.length * width > values.length) return
+    let start = rows.length * width
+    let previous = -Infinity
+    for (let offset = 0; offset < values.length; offset += width) {
+        const time = values[offset]
+        if (!Number.isFinite(time) || time <= previous) return
+        previous = time
+        const i = offset / width
+        if (i >= rows.length) continue
+        const row = rows[i]
+        if (row.length !== width || !Object.is(row[0], time)) return
+        for (let j = 1; j < width; j++) {
+            if (Object.is(row[j], values[offset + j])) continue
+            if (i !== rows.length - 1) return
+            start = offset
         }
-        return i === rows.length
     }
+    return unpackRows({ width, values: values.subarray(start) })
 }

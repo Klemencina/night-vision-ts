@@ -318,8 +318,24 @@ class ScriptEngine {
                 this.limit()
             }
 
-            this.send_update(e.data.id, starts)
-            this.send_state()
+            if (e.data.data?.history) {
+                // A full refresh gives generated overlays fresh IDs. Send the
+                // old ID too so the client can copy the unchanged prefix.
+                const panes = this.format_data()
+                for (const pane of panes) {
+                    pane.overlays = pane.overlays.map((ov: any) => {
+                        const previous = ov.uuid
+                        const start = starts[previous] ?? 0
+                        ov.uuid = Utils.uuid3()
+                        return { ...ov, previous, start, data: ov.data.slice(start) }
+                    })
+                }
+                this.send('overlay-update', panes, e.data.id)
+                this.recalc_size()
+            } else {
+                this.send_update(e.data.id, starts)
+                this.send_state()
+            }
         } catch (err) {
             this.send_state()
             throw err

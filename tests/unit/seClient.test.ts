@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { matchesRows } from '../../src/core/se/rowTransfer'
 import SeClients, { SeClient } from '../../src/core/se/seClient'
 import DataHub, { Overlay } from '../../src/core/dataHub'
 import Events from '../../src/core/events'
@@ -181,13 +182,16 @@ describe('selective indicator edits', () => {
         const main = { uuid: 'candles', data: [[0, 1], [60, 2], [120, 3]] }
         const scripts = ['a', 'b'].map(uuid => ({ uuid, type: 'SMA', props: { length: 2 }, settings: {} }))
         const panes = [{ uuid: 'pane', scripts }, { uuid: 'second', scripts: [] as typeof scripts }]
+        let rows: number[][] = []
         const ww = {
             revision: 0, onevent: vi.fn(),
             exec: vi.fn(async (type: string, data: any) => {
                 ww.revision++
-                if (type === 'upload-data' && data.snapshot) {
-                    return { history: { width: 2, values: new Float64Array(main.data.flat()) } }
+                if (type === 'upload-data' || type === 'update-data') {
+                    rows = structuredClone(main.data)
+                    return { editable: true }
                 }
+                if (type === 'edit-scripts') return { applied: matchesRows(rows, data.history) }
                 return {}
             })
         }
@@ -212,37 +216,6 @@ describe('selective indicator edits', () => {
         expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
     })
 
-    it('checks the ordered layout and index mode before reusing a mount', async () => {
-        const { client, ww, scripts, panes, main } = setup()
-        await client.uploadAndExec('mount')
-        const remount = async () => {
-            ww.exec.mockClear()
-            await client.uploadAndExec('mount')
-            return ww.exec.mock.calls.map(([type]) => type)
-        }
-        const full = ['upload-data', 'exec-all-scripts']
-        expect(await remount()).toEqual(['edit-scripts'])
-        expect(ww.exec.mock.calls[0][1].keep).toEqual(['a', 'b'])
-        scripts[1].props.length++
-        expect(await remount()).toEqual(['edit-scripts'])
-        expect(ww.exec.mock.calls[0][1].keep).toEqual(['a'])
-        scripts.reverse()
-        expect(await remount()).toEqual(full)
-        panes.reverse()
-        expect(await remount()).toEqual(full)
-        scripts.pop()
-        expect(await remount()).toEqual(full)
-        client.hub.indexBased = true
-        expect(await remount()).toEqual(full)
-        expect(await remount()).toEqual(['edit-scripts'])
-        client.scan.tf *= 2
-        expect(await remount()).toEqual(full)
-        main.data[1][1]++
-        expect(await remount()).toEqual(full)
-        ww.revision++
-        expect(await remount()).toEqual(full)
-    })
-
     it('advances the base only after successful ticks and checks initialization precision on edits', async () => {
         const { client, ww, main } = setup()
         await client.uploadAndExec()
@@ -256,7 +229,7 @@ describe('selective indicator edits', () => {
         main.data.at(-1)![1] = 5.25
         await client.updateData()
         await client.uploadAndExec(true)
-        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: [] }))
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
 
         ww.exec.mockRejectedValueOnce(new Error('tick failed'))
         await expect(client.updateData()).rejects.toThrow('tick failed')

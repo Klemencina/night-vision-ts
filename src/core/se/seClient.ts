@@ -1,7 +1,7 @@
 // Client-side api for Script Engine. Emits/listens to se events
 
 import { candlePrecision } from '../candleData'
-import { HistorySnapshot, type PackedRows } from './rowTransfer'
+import { packRows } from './rowTransfer'
 import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
@@ -54,22 +54,13 @@ function scriptKeys(panes: Pane[]): Map<string, string> | undefined {
     return keys
 }
 
-// A restored layout can replace every pane object, even when it describes
-// the same scripts. Only reuse across mounts with the same ordered producers.
-function scriptLayout(panes: Pane[]): string {
-    return JSON.stringify(panes.map(pane => [
-        pane.uuid, pane.scripts?.map(s => [s.uuid, s.type, s.settings?.execOrder ?? 1])
-    ]))
-}
-
 interface EditBase {
-    layout: string
-    indexBased: boolean
     revision: number
     main: string
     tf: number
-    history: HistorySnapshot
     precision: number
+    layout: string
+    first: number[]
     keys: Map<string, string>
     rows: Map<string, number[][]>
 }
@@ -101,6 +92,7 @@ class SeClient {
     onEvent(e: any): void {
         switch (e.data?.type) {
             case 'overlay-data':
+                this.editBase = undefined
                 if (this.retainedRows) {
                     for (const pane of e.data.data) {
                         for (const ov of pane.overlays) {
@@ -120,7 +112,7 @@ class SeClient {
         await this.sendData(false)
     }
 
-    private async sendData(defer: boolean, snapshot = false): Promise<PackedRows | undefined> {
+    private async sendData(defer: boolean): Promise<boolean | undefined> {
         if (!this.hub) return
         const ohlcv = this.hub.mainOv?.data || []
         let range: any
@@ -143,13 +135,12 @@ class SeClient {
         this.uploadsInFlight++
         try {
             const result = await this.ww.exec('upload-data', {
-                ...(snapshot && { snapshot }),
                 meta: { range, tf: this.scan.tf },
                 // Clear any previous worker history when the last indicator is removed.
                 dss: { ohlcv: defer ? [] : ohlcv }
             })
             this.deferredUpload = defer
-            return result?.history
+            return result?.editable
         } finally {
             this.uploadsInFlight--
         }
@@ -168,19 +159,19 @@ class SeClient {
             this.chart.update('data', { changes })
             return
         }
-        const candles = ohlcv.slice(-2)
-        // Capture exactly what we send, before callers can mutate the rows.
-        const reuse = base && base.revision === this.ww.revision && base.history.update(candles)
-        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: candles })
+        const reuse = base && base.revision === this.ww.revision
+        const pending = reuse ? new Set(base.rows.keys()) : undefined
+        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             if (!update) continue
-            // The edit base holds these same arrays, so it sees the live rows too.
+            // A hidden pane or a replaced array can leave cached rows behind.
+            if (reuse && base.rows.get(ov.uuid) === ov.data) pending?.delete(ov.uuid)
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
         }
-        if (reuse && this.ww.revision === base.revision + 1) {
+        if (reuse && pending?.size === 0 && this.ww.revision === base.revision + 1) {
             base.revision = this.ww.revision
             this.editBase = base
         }
@@ -207,7 +198,18 @@ class SeClient {
         }
     }
 
-    async uploadAndExec(edit: boolean | 'mount' = false): Promise<void> {
+    private outputsMatch(base: EditBase): boolean {
+        // Fresh chart.data objects often omit generated overlays. If any
+        // remain, every one must still own the array updated by live ticks.
+        const pending = new Set(base.rows.keys())
+        for (const ov of this.hub.allOverlays()) {
+            if (!ov.prod) continue
+            if (!pending.delete(ov.uuid) || base.rows.get(ov.uuid) !== ov.data) return false
+        }
+        return pending.size === 0 || pending.size === base.rows.size
+    }
+
+    async uploadAndExec(edit = false): Promise<void> {
         const base = this.editBase
         this.editBase = undefined
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
@@ -219,50 +221,73 @@ class SeClient {
         const ww = this.ww
         const main = this.hub?.mainOv
         const tf = this.scan?.tf
-        const indexBased = this.hub?.indexBased
         const revision = ww?.revision
-        let keys = hasScripts && main?.uuid && HistorySnapshot.fits(main.data)
+        let keys = hasScripts && main?.uuid && main.data?.length >= 2
             ? scriptKeys(this.hub.panes()) : undefined
         const precision = keys ? candlePrecision(main.data) : 0
-        let history: HistorySnapshot | undefined
-        let layout = keys ? scriptLayout(this.hub.panes()) : undefined
-        let commands = 2
-        if (edit && ww && keys && base && base.revision === revision &&
-            base.main === main.uuid && base.tf === tf && base.indexBased === indexBased &&
-            (edit !== 'mount' || base.layout === layout) &&
-            base.history.matches(main.data)) {
-            commands = 1
-            history = base.history
-            const keep: string[] = []
+        // A new chart.data object can omit all generated overlays. Reattach
+        // their results only to the same producers, panes and drawing order.
+        const layout = keys && JSON.stringify([
+            this.hub.indexBased, main.type, this.hub.panes().map((pane: Pane) => pane.uuid), [...keys.keys()]
+        ])
+        const first = keys && Array.isArray(main.data[0]) ? main.data[0].slice(0, 6) : []
+        const keep: string[] = []
+        if (keys && base) {
             for (const [id, key] of keys) {
-                if (base.precision === precision && base.keys.get(id) === key) keep.push(id)
+                if (base.keys.get(id) === key) keep.push(id)
             }
+        }
+        // Skip packing on an obvious symbol switch. The worker still checks
+        // the entire prefix by value before changing any script state.
+        const sameSeries = !edit && base && keys && base.layout === layout && keep.length === keys.size &&
+            (main.type === 'Candles' || main.type === 'CandlesPlus') &&
+            base.first.every((v, i) => Object.is(v, first[i])) && this.outputsMatch(base)
+        const history = ww && keys && base && base.revision === revision &&
+            base.tf === tf && base.precision === precision && (edit ? base.main === main.uuid : sameSeries) &&
+            packRows(main.data, 1)
+        if (history && base && !edit && ww) {
+            const panes = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
+            if (this.hub.mainOv !== main) return
+            if (!panes || !this.outputsMatch(base)) return this.uploadAndExec()
+            for (const pane of panes) {
+                for (const ov of pane.overlays) {
+                    const rows = base.rows.get(ov.previous)
+                    if (!rows || Math.max(0, rows.length - 1) !== ov.start) return this.uploadAndExec()
+                    const copy = rows.slice()
+                    copy.length = ov.start
+                    for (const row of ov.data) copy.push(row)
+                    ov.data = copy
+                    delete ov.previous
+                    delete ov.start
+                }
+            }
+            this.onOverlayData(panes)
+        } else if (history && base && keys && ww) {
             this.retainedRows = base.rows
             try {
-                await ww.exec('edit-scripts', { panes: this.scriptList(), keep })
+                const result = await ww.exec('edit-scripts', {
+                    panes: this.scriptList(), keep, history, outputs: [...base.rows.keys()]
+                })
+                // The worker refused before touching any environment. Re-read
+                // the chart in case it changed while the request was pending.
+                if (!result?.applied) return this.uploadAndExec()
             } finally {
                 this.retainedRows = undefined
             }
         } else {
-            const packed = await this.sendData(!hasScripts, !!keys)
-            if (packed) history = new HistorySnapshot(packed)
+            const editable = await this.sendData(!hasScripts)
             // Definitions can change while the upload is pending.
-            if (history) {
-                keys = scriptKeys(this.hub.panes())
-                layout = keys ? scriptLayout(this.hub.panes()) : undefined
-            }
+            keys = editable && keys ? scriptKeys(this.hub.panes()) : undefined
             await this.execScripts()
         }
         // Every command advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.
-        if (history && keys && layout && revision !== undefined && ww?.revision === revision + commands) {
+        if (keys && layout && revision !== undefined && ww?.revision === revision + (history ? 1 : 2)) {
             const rows = new Map<string, number[][]>()
             for (const ov of this.hub.allOverlays()) {
                 if (ov.prod) rows.set(ov.uuid, ov.data)
             }
-            this.editBase = {
-                revision: ww.revision, main: main.uuid, tf, indexBased, layout, history, precision, keys, rows
-            }
+            this.editBase = { revision: ww.revision, main: main.uuid, tf, precision, keys, rows, layout, first }
         }
     }
 

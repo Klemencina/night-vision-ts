@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { HistorySnapshot, packRows, unpackRows } from '../../src/core/se/rowTransfer'
+import { changedTail, packRows, unpackRows } from '../../src/core/se/rowTransfer'
 
 describe('numeric worker transfers', () => {
     it.each([2, 4, 5, 6])('round trips %i columns without detaching chart data', width => {
@@ -29,31 +29,25 @@ describe('numeric worker transfers', () => {
     })
 })
 
-describe('worker history snapshots', () => {
-    it('tracks replacements and gaps across block boundaries without accepting unsent mutations', () => {
-        const rows = [[0, 1], [60, 2]]
-        const packed = packRows(rows, 1)!
-        const snapshot = new HistorySnapshot(packed)
-        for (let i = 1; i <= 2050; i++) {
-            rows.at(-1)![1] += 10
-            rows.push([60 + i * 120, i])
-            expect(snapshot.update(rows.slice(-2))).toBe(true)
-        }
-        expect(snapshot.matches(rows)).toBe(true)
-        expect(packed.values[3]).toBe(12)
-        rows.at(-2)![1]++
-        expect(snapshot.update(rows.slice(-2))).toBe(true)
-        expect(snapshot.matches(rows)).toBe(false)
-        rows.at(-2)![1]--
-        expect(snapshot.matches(rows)).toBe(true)
-        expect(snapshot.update([[rows.at(-1)![0], 1, 2]])).toBe(false)
+describe('verified candle updates', () => {
+    const rows = [[1, 0, 3], [2, 1, 3], [3, 1, 3]]
+    const tail = (next: number[][]) => changedTail(rows, packRows(next, 1)!)
+
+    it('returns only the final revision and later candles, including gaps', () => {
+        expect(tail(rows)).toEqual([])
+        expect(tail([...rows, [5, 1, 2]])).toEqual([[5, 1, 2]])
+        const changes = [[3, 2, 3], [4, 3, 4], [8, 4, 5]]
+        expect(tail([...rows.slice(0, 2), ...changes])).toEqual(changes)
     })
 
-    it('bounds retained numeric history per chart', () => {
-        const rows = [[0, 1, 2, 3, 4, 5]]
-        rows.length = 1_000_000
-        expect(HistorySnapshot.fits(rows)).toBe(true)
-        rows.length = 1_500_000
-        expect(HistorySnapshot.fits(rows)).toBe(false)
+    it('refuses shorter histories, earlier corrections, width changes and unordered timestamps', () => {
+        for (const next of [
+            rows.slice(1), rows.slice(0, 2), rows.map(row => row.slice(0, 2)),
+            [[1, -0, 3], ...rows.slice(1)], [rows[0], [2, 1, 4], rows[2]],
+            [...rows.slice(0, 2), [4, 1, 3]], [...rows, rows[2]],
+            [...rows, [5, 1, 3], [4, 1, 3]], [...rows, [NaN, 1, 3]]
+        ]) expect(tail(next)).toBeUndefined()
+        const duplicate = [rows[0], ...rows]
+        expect(changedTail(duplicate, packRows(duplicate, 1)!)).toBeUndefined()
     })
 })
