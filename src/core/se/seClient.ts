@@ -1,7 +1,7 @@
 // Client-side api for Script Engine. Emits/listens to se events
 
 import { candlePrecision } from '../candleData'
-import { HistorySnapshot, type PackedRows } from './rowTransfer'
+import { packRows } from './rowTransfer'
 import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
@@ -58,7 +58,6 @@ interface EditBase {
     revision: number
     main: string
     tf: number
-    history: HistorySnapshot
     precision: number
     keys: Map<string, string>
     rows: Map<string, number[][]>
@@ -91,6 +90,7 @@ class SeClient {
     onEvent(e: any): void {
         switch (e.data?.type) {
             case 'overlay-data':
+                this.editBase = undefined
                 if (this.retainedRows) {
                     for (const pane of e.data.data) {
                         for (const ov of pane.overlays) {
@@ -110,7 +110,7 @@ class SeClient {
         await this.sendData(false)
     }
 
-    private async sendData(defer: boolean, snapshot = false): Promise<PackedRows | undefined> {
+    private async sendData(defer: boolean): Promise<boolean | undefined> {
         if (!this.hub) return
         const ohlcv = this.hub.mainOv?.data || []
         let range: any
@@ -133,13 +133,12 @@ class SeClient {
         this.uploadsInFlight++
         try {
             const result = await this.ww.exec('upload-data', {
-                ...(snapshot && { snapshot }),
                 meta: { range, tf: this.scan.tf },
                 // Clear any previous worker history when the last indicator is removed.
                 dss: { ohlcv: defer ? [] : ohlcv }
             })
             this.deferredUpload = defer
-            return result?.history
+            return result?.editable
         } finally {
             this.uploadsInFlight--
         }
@@ -158,10 +157,8 @@ class SeClient {
             this.chart.update('data', { changes })
             return
         }
-        const candles = ohlcv.slice(-2)
-        // Capture exactly what we send, before callers can mutate the rows.
-        const reuse = base && base.revision === this.ww.revision && base.history.update(candles)
-        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: candles })
+        const reuse = base && base.revision === this.ww.revision
+        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             if (!update) continue
@@ -210,40 +207,42 @@ class SeClient {
         const main = this.hub?.mainOv
         const tf = this.scan?.tf
         const revision = ww?.revision
-        let keys = hasScripts && main?.uuid && HistorySnapshot.fits(main.data)
+        let keys = hasScripts && main?.uuid && main.data?.length >= 2
             ? scriptKeys(this.hub.panes()) : undefined
         const precision = keys ? candlePrecision(main.data) : 0
-        let history: HistorySnapshot | undefined
-        let commands = 2
-        if (edit && ww && keys && base && base.revision === revision &&
-            base.main === main.uuid && base.tf === tf && base.history.matches(main.data)) {
-            commands = 1
-            history = base.history
+        const history = edit && ww && keys && base && base.revision === revision &&
+            base.main === main.uuid && base.tf === tf && base.precision === precision &&
+            packRows(main.data, 1)
+        if (history && base && keys && ww) {
             const keep: string[] = []
             for (const [id, key] of keys) {
-                if (base.precision === precision && base.keys.get(id) === key) keep.push(id)
+                if (base.keys.get(id) === key) keep.push(id)
             }
             this.retainedRows = base.rows
             try {
-                await ww.exec('edit-scripts', { panes: this.scriptList(), keep })
+                const result = await ww.exec('edit-scripts', {
+                    panes: this.scriptList(), keep, history, outputs: [...base.rows.keys()]
+                })
+                // The worker refused before touching any environment. Re-read
+                // the chart in case it changed while the request was pending.
+                if (!result?.applied) return this.uploadAndExec()
             } finally {
                 this.retainedRows = undefined
             }
         } else {
-            const packed = await this.sendData(!hasScripts, !!keys)
-            if (packed) history = new HistorySnapshot(packed)
+            const editable = await this.sendData(!hasScripts)
             // Definitions can change while the upload is pending.
-            if (history) keys = scriptKeys(this.hub.panes())
+            keys = editable && keys ? scriptKeys(this.hub.panes()) : undefined
             await this.execScripts()
         }
         // Every command advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.
-        if (history && keys && revision !== undefined && ww?.revision === revision + commands) {
+        if (keys && revision !== undefined && ww?.revision === revision + (history ? 1 : 2)) {
             const rows = new Map<string, number[][]>()
             for (const ov of this.hub.allOverlays()) {
                 if (ov.prod) rows.set(ov.uuid, ov.data)
             }
-            this.editBase = { revision: ww.revision, main: main.uuid, tf, history, precision, keys, rows }
+            this.editBase = { revision: ww.revision, main: main.uuid, tf, precision, keys, rows }
         }
     }
 

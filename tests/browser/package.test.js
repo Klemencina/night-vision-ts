@@ -2382,3 +2382,34 @@ test('post-tick edits match a full run through repeated revisions, gaps and prec
     assert.deepEqual(result.live, result.full)
     assert.equal(result.precision, 3)
 })
+
+test('the worker refuses stale revisions and changed history before reusing a script', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        // Bypass the client counter so only the worker knows its state changed.
+        chart.ww.worker.postMessage({
+            type: 'send-meta-info', id: 'outside', data: { tf: 300000, range: [...chart.range] }
+        })
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const rows = chart.hub.mainOv.data
+        rows[20][4]++
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const actual = window.indicator().data[20][1]
+        const expected = rows.slice(16, 21).reduce((sum, row) => sum + row[4], 0) / 5
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        chart.destroy()
+        return { commands, actual, expected }
+    })
+    const retry = ['edit-scripts', 'upload-data', 'exec-all-scripts']
+    assert.deepEqual(result.commands, [...retry, ...retry, 'edit-scripts'])
+    assert.equal(result.actual, result.expected)
+})
