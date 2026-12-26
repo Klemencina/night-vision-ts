@@ -80,6 +80,25 @@ describe('indicator history uploads', () => {
         expect(exec).toHaveBeenLastCalledWith('update-data', { ohlcv: main.data.slice(-2) })
     })
 
+    it('requires a completed calculation before reusing indicator history', async () => {
+        const exec = vi.fn().mockResolvedValue({})
+        const client = new SeClient('batch-history', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
+        const main = { uuid: 'candles', data: [[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]] }
+        const pane = { id: 0, uuid: 'main', scripts: [{ type: 'SMA' }], overlays: [main] }
+        const scan = { tf: 60000 }
+        client.setRefs({ mainOv: main, panes: () => [pane], allOverlays: () => [main] }, scan)
+        await client.uploadAndExec()
+        const upload = client.uploadAndExec()
+        expect(SeClient.updateBatch(client, main, 1)).toBeUndefined()
+        await upload
+        scan.tf = 30000
+        expect(SeClient.updateBatch(client, main, 1)).toBeUndefined()
+        scan.tf = 60000
+        exec.mockRejectedValueOnce(new Error('worker failed'))
+        await expect(SeClient.updateBatch(client, main, 1)).rejects.toThrow('worker failed')
+        expect(SeClient.updateBatch(client, main, 1)).toBeUndefined()
+    })
+
     it('clears worker OHLCV before executing the remaining scripts without a main overlay', async () => {
         const exec = vi.fn().mockResolvedValue(undefined)
         const client = new SeClient('empty-source', {

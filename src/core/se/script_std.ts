@@ -2,7 +2,7 @@
 
 import se from './script_engine'
 import linreg from '../../stuff/linreg'
-import Utils from '../../stuff/utils'
+import { candlePrecision } from '../candleData'
 import * as u from './script_utils'
 import Sampler from './sampler'
 import { Sym, ARR, TSS, NUM } from './symbol'
@@ -108,18 +108,7 @@ export default class ScriptStd {
      */
     autoPrec(): number | undefined {
         if (!se.data.ohlcv) return undefined
-        let data = se.data.ohlcv.data as number[][]
-        let len = data.length
-        let i0 = Math.max(0, len - 100)
-        let max = 0
-        for (var i = i0; i < len; i++) {
-            let p = data[i]
-            for (var k = 1; k < 5; k++) {
-                let r = Utils.numberLR(p[k])[1]
-                if (r > max) max = r
-            }
-        }
-        return max
+        return candlePrecision(se.data.ohlcv.data as number[][])
     }
 
     // Add index tracking to the function

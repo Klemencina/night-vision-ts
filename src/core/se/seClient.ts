@@ -1,5 +1,6 @@
 // Client-side api for Script Engine. Emits/listens to se events
 
+import { candlePrecision } from '../candleData'
 import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
@@ -28,6 +29,8 @@ class SeClient {
     state: any
     private deferredUpload = false
     private uploadsInFlight = 0
+    private batchRevision = 0
+    private batchBase?: { main: string, tf: number, precision: number, length: number, last: number[] }
 
     constructor(id: string, chart: Chart) {
         this.chart = chart
@@ -53,7 +56,14 @@ class SeClient {
         }
     }
 
+    // A delayed reply must not mark a newer upload or a failed edit as reusable.
+    private invalidateBatch(): number {
+        this.batchBase = undefined
+        return ++this.batchRevision
+    }
+
     async uploadData(): Promise<void> {
+        this.invalidateBatch()
         await this.sendData(false)
     }
 
@@ -90,24 +100,52 @@ class SeClient {
         }
     }
 
-    async updateData(): Promise<void> {
+    static updateBatch(client: SeClient, previous: Overlay, start: number): Promise<void> | undefined {
+        if (client.canUpdateBatch(previous)) return client.updateRows(start)
+    }
+
+    private canUpdateBatch(previous: Overlay): boolean {
+        const base = this.batchBase
+        const rows = previous.data
+        // A full run initializes autoPrec() from the last 100 candles.
+        return !!base && !this.uploadsInFlight && !this.deferredUpload && !this.state?.running &&
+            base.main === previous.uuid && base.main === this.hub.mainOv?.uuid && base.tf === this.scan.tf &&
+            !!rows && base.length === rows.length && base.last === rows.at(-1) &&
+            base.precision === candlePrecision(this.hub.mainOv.data)
+    }
+
+    updateData(): Promise<void> {
+        return this.updateRows()
+    }
+
+    private async updateRows(batchStart?: number): Promise<void> {
         if (!this.hub?.mainOv?.data) return
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
-        const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
+        const start = batchStart ?? Math.max(0, ohlcv.length - 2)
+        const changes = new Map<Overlay, number>([[this.hub.mainOv, start]])
         // The worker has already received a snapshot once an upload starts.
         // Queue ticks behind it even before the acknowledgement arrives.
         if (this.deferredUpload && !this.uploadsInFlight) {
             this.chart.update('data', { changes })
             return
         }
-        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
+        const base = this.batchBase
+        const revision = this.invalidateBatch()
+        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(start) })
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             if (!update) continue
+            // The previous chart snapshot still owns the indicator arrays.
+            if (batchStart !== undefined) ov.data = ov.data.slice()
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
+        }
+        if (base && revision === this.batchRevision) {
+            base.length = ohlcv.length
+            base.last = ohlcv.at(-1)
+            this.batchBase = base
         }
         // Visible subsets keep row references, including the previous live row.
         this.chart.update('data', { changes })
@@ -135,8 +173,15 @@ class SeClient {
             this.onOverlayData([])
             return
         }
+        const revision = this.invalidateBatch()
+        const main = this.hub?.mainOv
+        const base = hasScripts && main?.data?.length >= 2 && {
+            main: main.uuid, tf: this.scan.tf, precision: candlePrecision(main.data),
+            length: main.data.length, last: main.data.at(-1)
+        }
         await this.sendData(!hasScripts)
         await this.execScripts()
+        if (base && revision === this.batchRevision) this.batchBase = base
     }
 
     replaceOverlays(data: any[]): void {
@@ -222,6 +267,7 @@ class SeClient {
 
     async updateScriptProps(delta: { [uuid: string]: { [key: string]: any } }): Promise<void> {
         if (!this.ww) return
+        this.invalidateBatch()
         await this.ww.exec('exec-sel', delta)
     }
 }

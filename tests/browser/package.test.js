@@ -561,6 +561,44 @@ for (const format of ['esm', 'umd']) {
                     await page.waitForFunction(() => window.hasCandlePixels())
                 })
 
+                await t.test('sends each changed candle once and preserves the visible range', async () => {
+                    const result = await page.evaluate(async () => {
+                        const chart = window.chart
+                        const original = chart.hub.mainOv.data
+                        const output = window.indicator().data
+                        const range = [...chart.range]
+                        const exec = chart.ww.exec.bind(chart.ww)
+                        const calls = []
+                        chart.ww.exec = (type, data) => {
+                            calls.push([type, data.ohlcv?.map(row => row[4])])
+                            return exec(type, data)
+                        }
+                        try {
+                            const time = original.at(-1)[0]
+                            const row = (minute, close) => [time + minute * 60000, 200, 220, 190, close, 1000]
+                            await chart.batch(batch => {
+                                for (const [minute, close] of [[0, 200], [0, 201], [1, 202], [3, 203], [3, 204], [4, 205]]) {
+                                    batch.updateCandle(row(minute, close))
+                                }
+                            })
+                            await chart.batch(batch => batch.updateCandle(row(5, 206)))
+                            const rows = chart.hub.mainOv.data
+                            return { calls, range, after: [...chart.range], previousLength: output.length,
+                                originalLength: original.length, actual: window.indicator().data.slice(-5),
+                                expected: rows.slice(-5).map(([time], i) => [time,
+                                    rows.slice(rows.length - 9 + i, rows.length - 4 + i)
+                                        .reduce((sum, row) => sum + row[4], 0) / 5]) }
+                        } finally {
+                            chart.ww.exec = exec
+                            await chart.setSeries(original)
+                        }
+                    })
+                    assert.deepEqual(result.calls, [['update-data', [201, 202, 204, 205]], ['update-data', [206]]])
+                    assert.deepEqual(result.after, result.range)
+                    assert.equal(result.previousLength, result.originalLength)
+                    assert.deepEqual(result.actual, result.expected)
+                })
+
                 await t.test('batches candles and indicator edits into one worker recalculation', async () => {
                     const result = await page.evaluate(async () => {
                         const chart = window.chart
@@ -1869,6 +1907,44 @@ test('caches the idle range tool and refreshes measurements across gaps', async 
         measured: true,
         cleared: true
     })
+})
+
+test('a candle batch matches a full calculation for every built-in indicator', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        window.createChart()
+        const chart = window.chart
+        await chart.batch(batch => {
+            for (const type of Object.keys(chart.scriptHub.iScripts)) {
+                if (type !== 'SMA') batch.addIndicator(0, { type })
+            }
+        })
+        const output = () => chart.hub.allOverlays().filter(ov => ov.prod)
+            .map(ov => [ov.name, ov.settings.precision, ov.data])
+        const exec = chart.ww.exec.bind(chart.ww)
+        const calls = []
+        chart.ww.exec = (type, data) => {
+            calls.push(type)
+            return exec(type, data)
+        }
+        const last = chart.hub.mainOv.data.at(-1)[0]
+        await chart.batch(batch => {
+            for (const row of window.sampleRows(32, last)) batch.updateCandle(row)
+        })
+        const incremental = structuredClone(output())
+        // A new decimal place also changes autoPrec(), which is set during initialization.
+        const revised = [...chart.hub.mainOv.data.at(-1)]
+        revised[4] += 0.5
+        await chart.setSeries(chart.hub.mainOv.data)
+        const full = structuredClone(output())
+        await chart.batch(batch => batch.updateCandle(revised))
+        const precision = window.indicator().settings.precision
+        chart.destroy()
+        return { calls, incremental, full, precision }
+    })
+    assert.deepEqual(result.calls, ['update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts'])
+    assert.deepEqual(result.incremental, result.full)
+    assert.equal(result.precision, 1)
 })
 
 test('loads current history when adding an indicator after local candle updates', async t => {

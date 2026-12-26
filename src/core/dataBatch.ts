@@ -14,7 +14,12 @@ export type ChartBatch = Pick<DataBatch,
 
 export default class DataBatch {
     readonly data: Data
-    changed = false
+    private otherEdits = false
+    private firstCandle?: number
+
+    get changed(): boolean { return this.otherEdits || this.firstCandle !== undefined }
+    get candleStart(): number | undefined { return this.otherEdits ? undefined : this.firstCandle }
+
     full = false
     sourceChanged = false
     prepended = 0
@@ -45,7 +50,7 @@ export default class DataBatch {
         const copy = copySeries(rows)
         this.candles().data = copy
         this.prepended = 0
-        this.sourceChanged = this.full = this.changed = true
+        this.sourceChanged = this.full = this.otherEdits = true
     }
 
     prependSeries(rows: readonly Candle[]): number {
@@ -63,14 +68,16 @@ export default class DataBatch {
         for (let i = length - 1; i >= 0; i--) data[i + added] = data[i]
         for (let i = 0; i < added; i++) data[i] = copy[i]
         if (length) this.prepended += added
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
         return added
     }
 
     updateCandle(row: Candle): void {
         this.assertActive()
         const copy = copyCandle(row)
-        this.updatePoint(this.candles(), copy)
+        const main = this.candles()
+        const start = this.updatePoint(main, copy)
+        this.firstCandle ??= start
         this.full = true
     }
 
@@ -85,7 +92,7 @@ export default class DataBatch {
         this.data.panes!.push(pane)
         const main = pane.overlays?.find(overlay => overlay.main)
         if (main) this.selectMain(main)
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
         return pane.uuid
     }
 
@@ -93,7 +100,7 @@ export default class DataBatch {
         const next = copyPane(patch, true)
         const pane = this.pane(target)
         pane.settings = { ...pane.settings, ...next.settings }
-        this.changed = true
+        this.otherEdits = true
         if (Object.keys(next.settings || {}).some(key =>
             !['height', 'logScale', 'scales', 'scaleIndex', 'scaleTemplate', 'scaleSideIdxs'].includes(key))) this.full = true
     }
@@ -101,7 +108,7 @@ export default class DataBatch {
     removePane(target: DataTarget): void {
         const pane = this.pane(target)
         this.data.panes!.splice(this.data.panes!.indexOf(pane), 1)
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
     }
 
     addOverlay(paneTarget: DataTarget, input: OverlayInput): string {
@@ -110,7 +117,7 @@ export default class DataBatch {
         overlay.uuid = Utils.uuid3()
         pane.overlays!.push(overlay)
         if (overlay.main) this.selectMain(overlay)
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
         return overlay.uuid
     }
 
@@ -124,7 +131,7 @@ export default class DataBatch {
         Object.assign(overlay, next, {
             settings: { ...overlay.settings, ...next.settings }, props: { ...overlay.props, ...next.props }
         })
-        this.changed = true
+        this.otherEdits = true
         if (next.type !== undefined || next.data !== undefined || next.main !== undefined ||
             Object.keys(next.settings || {}).some(key =>
                 !['display', 'zIndex', 'scale', 'precision', 'showLegend', 'legendHtml'].includes(key))) this.full = true
@@ -134,7 +141,7 @@ export default class DataBatch {
         const overlay = this.overlay(paneTarget, target)
         const pane = this.pane(paneTarget)
         pane.overlays!.splice(pane.overlays!.indexOf(overlay), 1)
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
     }
 
     updateOverlayPoint(paneTarget: DataTarget, target: DataTarget, row: OverlayRow): void {
@@ -142,6 +149,7 @@ export default class DataBatch {
         const overlay = this.overlay(paneTarget, target)
         validateOverlayData(overlay.type, [point])
         this.updatePoint(overlay, point)
+        this.otherEdits = true
         if (overlay === this.main()) this.full = true
     }
 
@@ -151,7 +159,7 @@ export default class DataBatch {
         this.validateIndicator(indicator.type)
         indicator.uuid = Utils.uuid3()
         pane.scripts!.push(indicator)
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
         return indicator.uuid
     }
 
@@ -162,7 +170,7 @@ export default class DataBatch {
         Object.assign(indicator, next, {
             settings: { ...indicator.settings, ...next.settings }, props: { ...indicator.props, ...next.props }
         })
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
     }
 
     removeIndicator(paneTarget: DataTarget, target: DataTarget): void {
@@ -172,7 +180,7 @@ export default class DataBatch {
         for (const current of this.data.panes!) {
             current.overlays = current.overlays!.filter(overlay => !indicator.uuid || overlay.prod !== indicator.uuid)
         }
-        this.full = this.changed = true
+        this.full = this.otherEdits = true
     }
 
     normalizeMain(): void {
@@ -239,12 +247,12 @@ export default class DataBatch {
         return copy
     }
 
-    private updatePoint(overlay: Overlay, point: unknown[]): void {
+    private updatePoint(overlay: Overlay, point: unknown[]): number {
         const last = overlay.data?.at(-1)
         if (last && (point[0] as number) < last[0]) throw new RangeError('Cannot update an older point')
         const rows = this.mutableRows(overlay)
         if (last && point[0] === last[0]) rows[rows.length - 1] = point
         else rows.push(point)
-        this.changed = true
+        return rows.length - 1
     }
 }

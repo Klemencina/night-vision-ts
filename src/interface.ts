@@ -27,9 +27,14 @@ export type { ChartState, ChartStateOptions, SavedPane, SavedOverlay, SavedIndic
 export type { HistoryLoader, HistoryLoadingOptions, HistoryPage, HistoryRequest } from './core/historyLoader'
 export type { IndicatorInput, IndicatorPatch, DataTarget, DataUpdateOptions, OverlayInput, OverlayPatch, OverlayRow, PaneInput, PanePatch } from './core/paneData'
 
+interface FullUpdateOptions extends SetSeriesOptions {
+    range?: [number, number]
+    candleBatch?: { previous: Overlay, start: number }
+}
+
 interface DataChart {
     whenReady(): Promise<void>
-    fullUpdate(options: SetSeriesOptions & { range?: [number, number] }): Promise<void>
+    fullUpdate(options: FullUpdateOptions): Promise<void>
     refreshPresentation(options: SetSeriesOptions): void
 }
 
@@ -540,7 +545,13 @@ class NightVision {
             this._assertActive()
             if (this._data !== original) throw new DOMException('Chart data changed during the batch', 'AbortError')
             const range = this._copyRange()
-            const updateOptions: SetSeriesOptions & { range?: [number, number] } = { resetRange }
+            const updateOptions: FullUpdateOptions = { resetRange }
+            const previous = this.hub.mainOv
+            // Custom scripts can use post(), higher timeframes or update-specific logic.
+            if (!resetRange && !draft.sourceChanged && draft.candleStart !== undefined &&
+                !this._scripts.length && previous?.data && previous.data.length >= 2) {
+                updateOptions.candleBatch = { previous, start: draft.candleStart }
+            }
             if (!resetRange && range && original.indexBased && draft.prepended) {
                 updateOptions.range = [range[0] + draft.prepended, range[1] + draft.prepended]
             }

@@ -683,6 +683,40 @@ describe('pane and overlay API queue', () => {
         } finally { chart.destroy() }
     })
 
+    it('isolates shared candle rows and only marks pure candle batches for incremental updates', async () => {
+        const { chart, controller } = createChart()
+        const previous = chart.hub.mainOv!
+        const original = previous.data!
+        chart.data.panes![0].overlays!.push({ type: 'Volume', data: original })
+        try {
+            await expect(chart.batch(async batch => {
+                batch.updateCandle([60000, 1, 3, 0, 3])
+                await Promise.resolve()
+                throw new Error('feed disconnected')
+            })).rejects.toThrow('feed disconnected')
+            expect(chart.hub.mainOv).toBe(previous)
+            expect(controller.fullUpdate).not.toHaveBeenCalled()
+            await chart.batch(async batch => {
+                batch.updateCandle([60000, 1, 3, 0, 3])
+                await Promise.resolve()
+                batch.updateCandle([120000, 1, 3, 0, 2])
+            })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({
+                resetRange: false, candleBatch: { previous, start: 1 }
+            })
+            expect(original).toEqual([[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]])
+            expect(chart.hub.mainOv!.data).toBe(chart.hub.overlay(0, 1)!.data)
+            expect(chart.hub.mainOv!.data).not.toBe(original)
+            await chart.batch(batch => {
+                batch.updatePane(0, { settings: { height: 2 } })
+                batch.updateCandle([180000, 1, 2, 0, 1])
+            })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
+            await chart.batch(batch => batch.updateCandle([240000, 1, 2, 0, 1]), { resetRange: true })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: true })
+        } finally { chart.destroy() }
+    })
+
     it('discards failed batches and keeps subsequent queued updates working', async () => {
         const { chart, controller } = createChart()
         const original = chart.data

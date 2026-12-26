@@ -3,6 +3,7 @@
     // Also, main event router, root of 'update' events
 
     import { onMount, onDestroy, untrack } from 'svelte'
+    import { SeClient } from '../core/se/seClient'
     import Cursor from '../core/cursor'
     import DataHub from '../core/dataHub'
     import MetaHub from '../core/metaHub'
@@ -357,9 +358,11 @@
         // Script results can remake grids before loadScripts resolves.
         meta.init(props)
         meta.restore()
-        // TODO: exec only if scripts changed
         try {
-            await hub.loadScripts(true)
+            const batch = opt.candleBatch
+            const incremental = batch && !ibc && Number.isFinite(timeFrame) && timeFrame > 0 &&
+                SeClient.updateBatch(hub.se, batch.previous, batch.start)
+            await (incremental || hub.loadScripts(true))
         } catch (error) {
             if (disposed) return
             events.emit('remake-grid')
