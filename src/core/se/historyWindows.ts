@@ -1,10 +1,9 @@
 // Mean & standard deviation of closing prices during a historical calculation.
 // All candles are known there, so windows of 4 adjacent candles are scanned side by
 // side. Each one adds the same values in the same order as sma() & stdev() do,
-// which gives exactly the same result
+// which gives exactly the same result. There is no gain for windows under 32 values
 
 const WIDTH = 4
-const MIN_LEN = 32 // No gain for shorter windows
 
 interface Block {
     iter: number // Candle of the first window
@@ -42,7 +41,7 @@ export default class HistoryWindows {
         let block = this.blocks.get(len)
         if (block && iter >= block.iter && iter < block.iter + WIDTH) return block
         // Warm-up (regular scans also set the buffer size of the series) & the last candles
-        if (!Number.isInteger(len) || len < MIN_LEN || iter < len) return undefined
+        if (!Number.isInteger(len) || len < 1 || iter < len) return undefined
         if (this.start + iter + WIDTH > this.rows.length) return undefined
         if (this.closes === undefined) this.closes = this.copy()
         if (!this.closes) return undefined
