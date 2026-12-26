@@ -237,6 +237,23 @@ describe('selective indicator edits', () => {
         expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
     })
 
+    it('discards the refresh base before dispatching a live tick', async () => {
+        const { client, ww } = setup()
+        client.hub.mainOv.type = 'Candles'
+        await client.uploadAndExec()
+        // Hold the tick before the transport advances its revision.
+        let release!: () => void
+        ww.exec.mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({})
+        }))
+        const tick = client.updateData()
+        ww.exec.mockClear()
+        await client.uploadAndExec()
+        release()
+        await tick
+        expect(ww.exec.mock.calls.map(([type]) => type)).toEqual(['upload-data', 'exec-all-scripts'])
+    })
+
     it('requires a new upload after failure, intervening commands or ambiguous scripts', async () => {
         const { client, ww, scripts } = setup()
         await client.uploadAndExec()
