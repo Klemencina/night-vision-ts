@@ -47,6 +47,20 @@ describe('indicator update responses', () => {
 })
 
 describe('indicator history uploads', () => {
+    it('ignores a previous symbol response until the new upload is acknowledged', async () => {
+        const exec = vi.fn().mockResolvedValue({})
+        const client = new SeClient('switch', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
+        client.setRefs({ mainOv: { data: [[0, 1]] }, panes: () => [{ scripts: [{}] }] }, { tf: 60000 })
+        const apply = vi.spyOn(client, 'onOverlayData').mockImplementation(() => {})
+        const upload = client.uploadAndExec()
+        const response = { data: { type: 'overlay-data', data: [] } }
+        client.onEvent(response)
+        expect(apply).not.toHaveBeenCalled()
+        await upload
+        client.onEvent(response)
+        expect(apply).toHaveBeenCalledOnce()
+    })
+
     it('keeps candle updates local until an indicator needs the latest history', async () => {
         const exec = vi.fn().mockResolvedValue({})
         const update = vi.fn()

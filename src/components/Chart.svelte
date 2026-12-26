@@ -72,6 +72,7 @@
 
     let updateRaf = null
     let initialization = Promise.resolve()
+    let pendingSeries = null
     let disposed = false
     let cursorHideTimer = null
     let lastCursorTimestamp = null
@@ -98,6 +99,11 @@
         events.on('chart:update-layout', update)
         events.on('chart:update-crosshair', () => update({ layout: false, cursorOnly: true }, false))
         events.on('chart:full-update', fullUpdate)
+        events.on('chart:scripts-executing', source => {
+            if (disposed || !pendingSeries || pendingSeries.source !== source || hub.data !== source) return
+            drawSeries(pendingSeries.reuse)
+            pendingSeries = null
+        })
         return () => {
             // Clean-up event listeners on 'chart' component
             events.off('chart')
@@ -296,13 +302,7 @@
         if (updateHash) scan.updatePanesHash()
 
         if (needsLayout) {
-            // Pane components own positional event subscriptions and grid resources.
-            // Recreate them when panes change or a different pane becomes main.
-            const paneIds = JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
-            if (paneIds !== renderedPaneIds) {
-                renderedPaneIds = paneIds
-                chartRR++
-            }
+            remountPanes()
             // When only panes/overlays changed (e.g. script-produced overlays),
             // update layout and remake grid without re-running fullUpdate (loadScripts).
             const remake = scan.panesChanged()
@@ -337,10 +337,40 @@
         events.emit('update-legend')
     }
 
+    // Pane components own positional event subscriptions and grid resources.
+    function remountPanes() {
+        const paneIds = JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
+        if (paneIds === renderedPaneIds) return false
+        renderedPaneIds = paneIds
+        chartRR++
+        return true
+    }
+
+    function drawSeries(reuse) {
+        scan.updatePanesHash()
+        // The final update still owns the public cursor notification.
+        const timestamp = lastCursorTimestamp
+        if (remountPanes()) {
+            // Paint new canvases on mount. The old panes are about to be destroyed.
+            layout = new Layout(chartProps, hub, meta)
+            for (const grid of layout.grids) grid.drawOnMount = true
+            refreshSelection(false)
+        } else {
+            // Batches can replace overlay objects without changing their IDs.
+            if (!reuse) events.emit('remake-grid')
+            update({ immediate: true, refreshCursor: true }, false)
+            events.emit('update-legend')
+        }
+        lastCursorTimestamp = timestamp
+    }
+
     // Full update when the dataset or list of panes/overlays changes.
     // TODO: update only panes with overlay changes.
     export async function fullUpdate(opt = {}) {
         if (disposed) return
+        const replace = opt.series === 'replace'
+        const source = hub.data
+        const previousMain = hub.mainOv
         let prevIbMode = scan.ibMode
         interval = scan.detectInterval()
         timeFrame = scan.getTimeframe()
@@ -350,22 +380,45 @@
         }
         // History prepends shift bar indices while keeping the same candles visible.
         if (opt.range) rangeUpdate(opt.range)
+        const scripted = opt.series && hub.panes().some(pane => pane.scripts?.length)
+        if (scripted && replace) {
+            if (cursor.mode === 'explore') cursor.clearSelection()
+            // Keep the pane and overlay definitions, but never mix symbols.
+            for (const ov of hub.allOverlays()) if (ov.prod) ov.data = []
+        }
         scan.calcIndexOffsets()
         hub.calcSubset(range)
         hub.init(hub.data)
         hub.detectMain()
-        // Script results can remake grids before loadScripts resolves.
-        meta.init(props)
-        meta.restore()
-        // TODO: exec only if scripts changed
+        const reuse = previousMain && previousMain === hub.mainOv
+        // A second paint only pays when the worker scans much more than we draw.
+        const preview = scripted && scan.main.length >= 10000 &&
+            scan.main.length > 10 * hub.mainOv.dataSubset.length
+        function resetMeta() {
+            meta.init(props)
+            meta.restore()
+        }
+        // Keep the current scale and legend functions for in-place series changes.
+        if (preview && reuse) meta.calcOhlcMap()
+        else resetMeta()
+        pendingSeries = preview ? { source, reuse } : null
         try {
             await hub.loadScripts(true)
         } catch (error) {
             if (disposed) return
+            if (source !== hub.data) throw error
+            if (preview && reuse) resetMeta()
+            if (scripted && replace) {
+                events.emitSpec('se', 'series-failed')
+                if (!preview || pendingSeries) update({ immediate: true, refreshCursor: true }, false)
+            }
             events.emit('remake-grid')
             throw error
+        } finally {
+            if (pendingSeries?.source === source) pendingSeries = null
         }
-        if (disposed) return
+        if (disposed || source !== hub.data) return
+        if (preview && reuse) resetMeta()
         scan.updatePanesHash()
         update({ immediate: true, refreshCursor: true })
         events.emit('remake-grid')

@@ -436,6 +436,93 @@ test('refreshes the legend after pointer leave without restoring the peer guide'
     await expectGuide(null)
 })
 
+for (const indexBased of [false, true]) {
+    test(`draws the new series while scripts run, indexBased=${indexBased}`, async t => {
+        const page = await browser.newPage()
+        t.after(() => page.close())
+        await page.goto(origin)
+        await page.waitForFunction(() => window.createChart)
+        await page.evaluate(indexBased => window.createChart(indexBased), indexBased)
+        await waitForChart(page)
+        const result = await page.evaluate(async () => {
+            const c = window.chart
+            const rows = window.sampleRows(30000)
+            const exec = c.ww.exec.bind(c.ww)
+            const frame = () => new Promise(requestAnimationFrame)
+            const failure = new Error('script failed')
+            let release
+            let started
+            let fail = false
+            c.ww.exec = async (type, ...args) => {
+                if (type === 'exec-all-scripts') {
+                    await new Promise(resolve => {
+                        release = resolve
+                        started()
+                    })
+                    if (fail) throw failure
+                }
+                return exec(type, ...args)
+            }
+            const hold = async operation => {
+                const entered = new Promise(resolve => { started = resolve })
+                let settled = false
+                const pending = operation().finally(() => { settled = true })
+                await entered
+                await frame()
+                await frame()
+                const view = {
+                    settled,
+                    pixels: window.chartPixels(),
+                    candles: window.hasCandlePixels(),
+                    close: Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent),
+                    length: window.indicator().data.length,
+                    offset: window.indicator().indexOffset
+                }
+                release()
+                try {
+                    await pending
+                } catch (error) {
+                    if (error !== failure) throw error
+                    view.failed = true
+                }
+                return view
+            }
+            const before = window.chartPixels()
+            const swap = await hold(() => c.setSeries(rows))
+            const count = window.indicator().data.length
+            const older = window.sampleRows(10, rows[0][0] - 600000)
+            const prepend = await hold(() => c.prependSeries(older))
+            fail = true
+            const failed = await hold(() => c.setSeries(rows.slice(0, -1)))
+            await frame()
+            await frame()
+            const afterError = window.indicator().data.length
+            const errorClose = Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent)
+            c.ww.exec = exec
+            await c.updateCandle(rows.at(-1))
+            return {
+                changed: before !== swap.pixels, swap: { ...swap, pixels: undefined }, count,
+                prepend: { ...prepend, pixels: undefined }, failed: failed.failed, afterError,
+                errorClose, last: rows.at(-1)[4], previous: rows.at(-2)[4],
+                recovered: window.indicator().data.at(-1)[1], expected: window.expectedSma()
+            }
+        })
+        assert.equal(result.changed, true)
+        assert.equal(result.swap.candles, true)
+        assert.equal(result.swap.settled, false)
+        assert.equal(result.swap.close, result.last)
+        assert.equal(result.swap.length, 0)
+        assert.equal(result.count, 30000)
+        assert.equal(result.prepend.settled, false)
+        assert.equal(result.prepend.length, result.count)
+        if (indexBased) assert.equal(result.prepend.offset, 10)
+        assert.equal(result.failed, true)
+        assert.equal(result.afterError, 0)
+        assert.equal(result.errorClose, result.previous)
+        assert.equal(result.recovered, result.expected)
+    })
+}
+
 for (const format of ['esm', 'umd']) {
     for (const indexBased of [false, true]) {
         test(

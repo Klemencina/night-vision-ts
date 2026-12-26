@@ -26,6 +26,8 @@ class SeClient {
     hub: any
     scan: any
     state: any
+    // A failed replacement leaves no indicator history to patch on the next tick.
+    private retryScripts = false
     private deferredUpload = false
     private uploadsInFlight = 0
 
@@ -40,12 +42,15 @@ class SeClient {
     setRefs(hub: any, scan: any): void {
         this.hub = hub
         this.scan = scan
+        hub.events?.on?.('se:series-failed', () => { this.retryScripts = true })
     }
 
     onEvent(e: any): void {
         switch (e.data?.type) {
             case 'overlay-data':
-                this.onOverlayData(e.data.data)
+                // Worker commands run in order. Results before the latest upload
+                // acknowledgement still belong to the previous history.
+                if (!this.uploadsInFlight) this.onOverlayData(e.data.data)
                 break
             case 'engine-state':
                 this.onEngineState(e.data.data)
@@ -92,6 +97,7 @@ class SeClient {
 
     async updateData(): Promise<void> {
         if (!this.hub?.mainOv?.data) return
+        if (this.retryScripts) return this.uploadAndExec()
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
         const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
@@ -102,6 +108,7 @@ class SeClient {
             return
         }
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
+        if (ohlcv !== this.hub.mainOv?.data) return
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             if (!update) continue
@@ -135,8 +142,14 @@ class SeClient {
             this.onOverlayData([])
             return
         }
+        const source = this.hub?.data
         await this.sendData(!hasScripts)
-        await this.execScripts()
+        // Post the calculation before painting. Otherwise a slow draw can
+        // delay processing the upload acknowledgement and leave the worker idle.
+        const execution = this.execScripts()
+        if (hasScripts) this.hub.events?.emitSpec?.('chart', 'scripts-executing', source)
+        await execution
+        if (source === this.hub?.data) this.retryScripts = false
     }
 
     replaceOverlays(data: any[]): void {
