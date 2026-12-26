@@ -2915,3 +2915,44 @@ test('a verified refresh restores caller-edited indicator values in independent 
     assert.ok(result.independent)
     assert.deepEqual(result.values, [result.expected * 2, result.expected, result.expected * 2, result.expected])
 })
+
+test('a script reorder during history upload cannot leave the wrong drawing order', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const pane = chart.hub.panes()[0]
+        const scripts = [
+            { uuid: 'first', type: 'SMA', props: { length: 5 } },
+            { uuid: 'second', type: 'EMA' }
+        ]
+        const data = { panes: [
+            { uuid: pane.uuid, overlays: [{ type: 'Candles', main: true, data: window.sampleRows() }], scripts },
+            { uuid: 'other', overlays: [], scripts: [{ uuid: 'third', type: 'RSI' }] }
+        ] }
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            const pending = exec(type, input)
+            if (type === 'upload-data') {
+                scripts.reverse()
+                chart.ww.exec = exec
+            }
+            return pending
+        }
+        const assign = async () => {
+            chart.data = data
+            do {
+                await new Promise(resolve => setTimeout(resolve, 0))
+            } while (Object.keys(chart.ww.tasks).length)
+            return chart.hub.allOverlays().filter(ov => ov.prod).map(ov => ov.prod)
+        }
+        const during = await assign()
+        scripts.reverse()
+        const restored = await assign()
+        chart.destroy()
+        return { during, restored }
+    })
+    assert.deepEqual(result.during, ['second', 'first', 'third'])
+    assert.deepEqual(result.restored, ['first', 'second', 'third'])
+})

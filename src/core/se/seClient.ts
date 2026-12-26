@@ -227,9 +227,10 @@ class SeClient {
         const precision = keys ? candlePrecision(main.data) : 0
         // A new chart.data object can omit all generated overlays. Reattach
         // their results only to the same producers, panes and drawing order.
-        const layout = keys && JSON.stringify([
-            this.hub.indexBased, main.type, this.hub.panes().map((pane: Pane) => pane.uuid), [...keys.keys()]
+        const readLayout = (scripts: Map<string, string>) => JSON.stringify([
+            this.hub.indexBased, this.hub.mainOv?.type, this.hub.panes().map((pane: Pane) => pane.uuid), [...scripts.keys()]
         ])
+        const layout = keys && readLayout(keys)
         const first = keys && Array.isArray(main.data[0]) ? main.data[0].slice(0, 6) : []
         const keep: string[] = []
         if (keys && base) {
@@ -262,8 +263,10 @@ class SeClient {
             }
         } else {
             const editable = await this.sendData(!hasScripts)
-            // Definitions can change while the upload is pending.
+            // The worker receives candles before it receives the script list.
+            // Never pair a pre-upload layout with a different execution order.
             keys = editable && keys ? scriptKeys(this.hub.panes()) : undefined
+            if (keys && readLayout(keys) !== layout) keys = undefined
             await this.execScripts()
         }
         // Every command advances the transport revision, including direct calls,

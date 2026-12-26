@@ -201,6 +201,29 @@ describe('selective indicator edits', () => {
         return { client, ww, panes, main, scripts }
     }
 
+    it.each(['pane ID', 'index mode', 'overlay type', 'first candle'])(
+        'does not reuse a mismatched %s after an upload',
+        async field => {
+            const { client, ww, panes, main } = setup()
+            client.hub.mainOv.type = 'Candles'
+            client.hub.indexBased = false
+            const pending = client.uploadAndExec()
+            if (field === 'pane ID') panes[1].uuid = 'replacement'
+            if (field === 'index mode') client.hub.indexBased = true
+            if (field === 'overlay type') client.hub.mainOv.type = 'CandlesPlus'
+            if (field === 'first candle') main.data[0][1]++
+            await pending
+
+            // Restore the original layout but keep any candle correction.
+            panes[1].uuid = 'second'
+            client.hub.indexBased = false
+            client.hub.mainOv.type = 'Candles'
+            ww.exec.mockClear()
+            await client.uploadAndExec()
+            expect(ww.exec.mock.calls.map(([type]) => type)).toEqual(['upload-data', 'exec-all-scripts'])
+        }
+    )
+
     it('matches duplicate types by UUID, pane and definition and checks every historical value', async () => {
         const { client, ww, scripts, panes, main } = setup()
         await client.uploadAndExec()
