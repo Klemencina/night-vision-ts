@@ -1,3 +1,9 @@
+## Unreleased
+
+* Added the optional `CANDLES_FIRST` setting to show candles while built-in
+  indicators recalculate on large series replacements and history prepends.
+  It defaults to `false`.
+
 ## 0.7.0 (2026-11-26)
 
 * Added `timestampMs` to `$cursor-update` and `setCrosshairAtTime()` to sync

@@ -259,11 +259,13 @@ CSS margin for legend buttons
 - **Type:** `boolean`
 - **Default:** `false`
 
-Set `config: { CANDLES_FIRST: true }` to draw new candles while the worker recalculates built-in indicators. This can shorten the wait after a symbol or timeframe switch and when loading earlier history. The update promise still waits for the indicators.
+Set `config: { CANDLES_FIRST: true }` to draw candles while the worker recalculates built-in indicators. The update promise still waits for the indicators. To change the option at runtime, assign `chart.config = { ...chart.config, CANDLES_FIRST: true }`. Editing the existing config object in place does not apply the change.
 
-On a switch, generated indicator arrays and legend values can be briefly empty. The scale may shift when results arrive, and mounting new panes can emit an extra `$chart-update`. A history prepend keeps existing values aligned.
+The extra draw can help with `setSeries()`, `prependSeries()` and assigning new panes to `chart.data` when their IDs change. Replacing panes with the same IDs, `batch()` and `updateOverlay()` follow the usual draw schedule. The history must contain more than 10,000 rows and more than ten times the number of rows in view. Registering any custom script disables the extra draw.
 
-The chart skips the extra draw for custom scripts, small histories, wide views and likely tail refreshes. It uses the first candle and timeframe to recognize a refresh. This is a heuristic. Leave this option off if your app polls by resending the full series. Use `updateCandle` for live ticks.
+On a switch, generated indicator arrays and legend values can be briefly empty. The scale may shift when results arrive, and mounting new panes can emit an extra `$chart-update`.
+
+The chart checks the first candle and timeframe to recognize a refresh. Indicators can blink if you roll the window with `setSeries([...rows.slice(1), row])` or add older candles through `setSeries()`. Use `prependSeries()` to keep existing values aligned when loading history. Use `updateCandle()` for live ticks. Leave this option off if your app polls by resending the full series.
 
 ## config.CANDLE_TIME
 

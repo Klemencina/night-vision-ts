@@ -174,8 +174,8 @@ class SeClient {
             if (prepare === onFullUpload.get(this)) {
                 try {
                     paint()
-                } catch {
-                    // A failed optional draw must not reject the pending calculation.
+                } catch (error) {
+                    console.warn('[NightVision] Early candle draw failed', error)
                 }
             }
             await execution

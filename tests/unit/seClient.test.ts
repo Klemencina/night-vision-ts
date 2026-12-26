@@ -62,7 +62,13 @@ describe('indicator history uploads', () => {
         })
         await client.updateData()
         expect(commands).toEqual(['update-data'])
-        await client.uploadAndExec()
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+            await client.uploadAndExec()
+            expect(warn).toHaveBeenCalledWith('[NightVision] Early candle draw failed', new Error('draw'))
+        } finally {
+            warn.mockRestore()
+        }
         expect(commands).toEqual(['update-data', 'prepare', 'upload-data', 'exec-all-scripts', 'paint'])
     })
 

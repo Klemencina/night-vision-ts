@@ -2294,6 +2294,79 @@ for (const density of [1.25, 2]) {
     })
 }
 
+async function trackIndicatorLengths(page) {
+    await page.evaluate(() => {
+        for (const c of [window.chart, window.peer].filter(Boolean)) {
+            const exec = c.ww.exec.bind(c.ww)
+            c.lengths = []
+            c.ww.exec = (type, ...args) => {
+                if (type === 'exec-all-scripts') {
+                    c.lengths.push(c.hub.allOverlays().find(ov => ov.prod).data.length)
+                }
+                return exec(type, ...args)
+            }
+        }
+    })
+}
+
+test('CANDLES_FIRST keeps indicators when replacement panes reuse their IDs', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart(false, { config: { CANDLES_FIRST: true } }))
+    await waitForChart(page)
+    await trackIndicatorLengths(page)
+    const lengths = await page.evaluate(async () => {
+        const c = window.chart
+        const pane = c.data.panes[0]
+        const overlays = pane.overlays.map(ov => ov.main ? { ...ov, data: window.sampleRows(20000, 1704153600000) } : ov)
+        const load = c.hub.loadScripts.bind(c.hub)
+        let pending
+        c.hub.loadScripts = (...args) => pending = load(...args)
+        c.data = { panes: [{ ...pane, overlays }] }
+        await pending
+        return c.lengths
+    })
+    assert.deepEqual(lengths, [80])
+    await checkSma(page)
+})
+
+test('CANDLES_FIRST follows config assignments independently on two charts', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(async () => {
+        window.createChart(false, { config: { CANDLES_FIRST: true } })
+        const target = document.createElement('div')
+        document.body.append(target)
+        const { NightVision } = await import('night-vision-ts')
+        window.peer = new NightVision(target, {
+            id: 'peer', width: 680, height: 250,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: window.sampleRows() }],
+                scripts: [{ type: 'SMA', props: { length: 5 } }]
+            }] }
+        })
+    })
+    await waitForChart(page)
+    await page.waitForFunction(() => window.peer.hub.allOverlays().some(ov => ov.prod && ov.data.length === 80))
+    await trackIndicatorLengths(page)
+    for (const enabled of [true, false]) {
+        if (!enabled) {
+            await page.evaluate(() => {
+                window.chart.config = { CANDLES_FIRST: false }
+                window.peer.config = { CANDLES_FIRST: true }
+            })
+            await waitForChart(page)
+        }
+        const lengths = await page.evaluate(async start => {
+            const charts = [window.chart, window.peer]
+            const updates = charts.map(c => c.setSeries(window.sampleRows(20000, start)))
+            await Promise.all(updates)
+            return charts.map(c => c.lengths.at(-1))
+        }, enabled ? 1704153600000 : 1704240000000)
+        assert.deepEqual(lengths, enabled ? [0, 80] : [20000, 0])
+    }
+    await page.evaluate(() => window.peer.destroy())
+    await checkSma(page)
+})
+
 test('a tick sent while replacement candles upload waits for the new indicator rows', async t => {
     const page = await openChartPage(t)
     await page.evaluate(() => window.createChart(false, { config: { CANDLES_FIRST: true } }))
