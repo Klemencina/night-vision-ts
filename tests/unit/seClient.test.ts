@@ -212,6 +212,27 @@ describe('selective indicator edits', () => {
         expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
     })
 
+    it('advances the base only after successful ticks and checks initialization precision on edits', async () => {
+        const { client, ww, main } = setup()
+        await client.uploadAndExec()
+        main.data[2][1] = 4
+        await client.updateData()
+        main.data.push([300, 5])
+        await client.updateData()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['a', 'b'] }))
+
+        main.data.at(-1)![1] = 5.25
+        await client.updateData()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: [] }))
+
+        ww.exec.mockRejectedValueOnce(new Error('tick failed'))
+        await expect(client.updateData()).rejects.toThrow('tick failed')
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+    })
+
     it('requires a new upload after failure, intervening commands or ambiguous scripts', async () => {
         const { client, ww, scripts } = setup()
         await client.uploadAndExec()

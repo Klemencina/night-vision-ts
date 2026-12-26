@@ -1,6 +1,7 @@
 // Client-side api for Script Engine. Emits/listens to se events
 
-import type { PackedRows } from './rowTransfer'
+import { candlePrecision } from '../candleData'
+import { HistorySnapshot, type PackedRows } from './rowTransfer'
 import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
@@ -57,21 +58,10 @@ interface EditBase {
     revision: number
     main: string
     tf: number
-    history: PackedRows
+    history: HistorySnapshot
+    precision: number
     keys: Map<string, string>
     rows: Map<string, number[][]>
-}
-
-function sameHistory(rows: number[][], { width, values }: PackedRows): boolean {
-    if (rows.length * width !== values.length) return false
-    let offset = 0
-    for (const row of rows) {
-        if (!Array.isArray(row) || row.length !== width) return false
-        for (let j = 0; j < width; j++) {
-            if (!Object.is(row[j], values[offset++])) return false
-        }
-    }
-    return true
 }
 
 class SeClient {
@@ -157,6 +147,7 @@ class SeClient {
 
     async updateData(): Promise<void> {
         if (!this.hub?.mainOv?.data) return
+        const base = this.editBase
         this.editBase = undefined
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
@@ -167,13 +158,21 @@ class SeClient {
             this.chart.update('data', { changes })
             return
         }
-        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
+        const candles = ohlcv.slice(-2)
+        // Capture exactly what we send, before callers can mutate the rows.
+        const reuse = base && base.revision === this.ww.revision && base.history.update(candles)
+        const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: candles })
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             if (!update) continue
+            // The edit base holds these same arrays, so it sees the live rows too.
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
+        }
+        if (reuse && this.ww.revision === base.revision + 1) {
+            base.revision = this.ww.revision
+            this.editBase = base
         }
         // Visible subsets keep row references, including the previous live row.
         this.chart.update('data', { changes })
@@ -211,16 +210,18 @@ class SeClient {
         const main = this.hub?.mainOv
         const tf = this.scan?.tf
         const revision = ww?.revision
-        let keys = hasScripts && main?.uuid ? scriptKeys(this.hub.panes()) : undefined
-        let history: PackedRows | undefined
+        let keys = hasScripts && main?.uuid && HistorySnapshot.fits(main.data)
+            ? scriptKeys(this.hub.panes()) : undefined
+        const precision = keys ? candlePrecision(main.data) : 0
+        let history: HistorySnapshot | undefined
         let commands = 2
         if (edit && ww && keys && base && base.revision === revision &&
-            base.main === main.uuid && base.tf === tf && sameHistory(main.data, base.history)) {
+            base.main === main.uuid && base.tf === tf && base.history.matches(main.data)) {
             commands = 1
             history = base.history
             const keep: string[] = []
             for (const [id, key] of keys) {
-                if (base.keys.get(id) === key) keep.push(id)
+                if (base.precision === precision && base.keys.get(id) === key) keep.push(id)
             }
             this.retainedRows = base.rows
             try {
@@ -229,7 +230,8 @@ class SeClient {
                 this.retainedRows = undefined
             }
         } else {
-            history = await this.sendData(!hasScripts, !!keys)
+            const packed = await this.sendData(!hasScripts, !!keys)
+            if (packed) history = new HistorySnapshot(packed)
             // Definitions can change while the upload is pending.
             if (history) keys = scriptKeys(this.hub.panes())
             await this.execScripts()
@@ -241,7 +243,7 @@ class SeClient {
             for (const ov of this.hub.allOverlays()) {
                 if (ov.prod) rows.set(ov.uuid, ov.data)
             }
-            this.editBase = { revision: ww.revision, main: main.uuid, tf, history, keys, rows }
+            this.editBase = { revision: ww.revision, main: main.uuid, tf, history, precision, keys, rows }
         }
     }
 

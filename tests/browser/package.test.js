@@ -2233,7 +2233,6 @@ test('indicator edits transfer only changed rows and keep other scripts live', a
         const expected = [5, 3].map(n =>
             chart.hub.mainOv.data.slice(-n).reduce((sum, row) => sum + row[4], 0) / n)
         const color = output(second).props.color
-        // The tick invalidates the historical snapshot. Rebuild before removal.
         await chart.removeOverlay(0, overlay)
         const kept = output(second).data
         await chart.removeIndicator(0, first)
@@ -2248,7 +2247,7 @@ test('indicator edits transfer only changed rows and keep other scripts live', a
     })
     assert.deepEqual(result.transfers, [
         [false, true], [false, false], [false, true], [false, true],
-        [true, true], [false], [], [true]
+        [false, false], [false], [], [true]
     ])
     assert.equal(result.same, true)
     assert.deepEqual(result.actual, result.expected)
@@ -2343,4 +2342,43 @@ test('a tick sent during a selective run reaches both the new and retained envir
     })
     assert.equal(result.sent, true)
     assert.deepEqual(result.actual, result.expected)
+})
+
+test('post-tick edits match a full run through repeated revisions, gaps and precision changes', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = window.sampleRows(140)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data }],
+                scripts: ['SMA', 'EMA', 'VWMA', 'Stoch', 'SAR', 'Ichimoku'].map(type => ({ type }))
+            }] }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        const outputs = () => chart.hub.allOverlays().filter(o => o.prod)
+        const capture = () => outputs().map(o => [o.name, o.settings.precision, o.data])
+        const kept = outputs()[1].data
+        let time = data.at(-1)[0]
+        for (let i = 0; i < 50; i++) {
+            if (i % 5 === 0) time += i === 25 ? 900000 : 60000
+            await chart.updateCandle([time, 110, 150 + i, 80 - i, 99 + i, 4000 + i])
+            if (i === 17) await chart.updateIndicator(0, 0, { props: { length: 40 } })
+        }
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const same = kept === outputs()[1].data
+        const live = structuredClone(capture())
+        await chart.se.uploadAndExec()
+        const full = structuredClone(capture())
+        await chart.updateCandle([time, 110, 200, 30, 147.125, 5000])
+        await chart.updateIndicator(0, 0, { props: { length: 8 } })
+        const precision = outputs()[1].settings.precision
+        chart.destroy()
+        return { same, live, full, precision }
+    })
+    assert.equal(result.same, true)
+    assert.deepEqual(result.live, result.full)
+    assert.equal(result.precision, 3)
 })
