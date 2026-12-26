@@ -1,6 +1,6 @@
 import type { Data, Overlay } from './dataHub'
 import type { ChartConfig, Colors } from '../interface'
-import { copyIndicator, isCandleOverlay, validateOverlay, type IndicatorInput, type OverlayInput } from './paneData'
+import { copyIndicator, copyOverlay, validateSavedOverlay, type IndicatorInput, type OverlayInput } from './paneData'
 
 export interface ChartStateOptions {
     /** Include authored overlay rows. Defaults to false. Indicator outputs are recalculated. */
@@ -56,37 +56,36 @@ function record(value: unknown, label: string): asserts value is Record<string, 
 const seriesPath = ['panes', null, 'overlays', null, 'data']
 
 function copyRows(rows: unknown[], path: string, seen: WeakSet<object>): unknown[] {
-    const result = new Array(rows.length)
-    let i = 0
-    function cell(row: unknown[], j: number): unknown {
-        // A getter can shorten a row during iteration. Holes within it still become null.
-        if (j >= row.length) return undefined
-        const value = row[j]
-        if (Number.isFinite(value)) return value
-        if (value === undefined) return null
-        seen.add(row)
-        const copy = jsonCopy(value, `${path}[${i}][${j}]`, seen)
-        seen.delete(row)
-        return copy
-    }
-    for (const row of rows) {
-        if (!Array.isArray(row) || row[Symbol.iterator] !== Array.prototype.values || seen.has(row)) {
-            result[i] = row === undefined ? null : jsonCopy(row, `${path}[${i}]`, seen)
-        } else {
-            // Fixed-size literals avoid growing a backing store for every candle.
-            const copy = row.length === 6
-                ? [cell(row, 0), cell(row, 1), cell(row, 2), cell(row, 3), cell(row, 4), cell(row, 5)]
-                : row.length === 5
-                    ? [cell(row, 0), cell(row, 1), cell(row, 2), cell(row, 3), cell(row, 4)]
-                    : []
-            while (copy.length > row.length && copy[copy.length - 1] === undefined) copy.pop()
-            for (let j = copy.length; j < row.length; j++) copy.push(cell(row, j))
-            result[i] = copy
+    return Array.from(rows, (row, i) => {
+        if (row === undefined) return null
+        if (!Array.isArray(row) || seen.has(row)) return jsonCopy(row, `${path}[${i}]`, seen)
+        const cell = (value: unknown, j: number): unknown => {
+            if (Number.isFinite(value)) return value
+            if (value === undefined) return null
+            seen.add(row)
+            try { return jsonCopy(value, `${path}[${i}][${j}]`, seen) }
+            finally { seen.delete(row) }
         }
-        i++
-    }
-    if (result.length !== i) result.length = i
-    return result
+        // Read the iterator only once. Custom iterators and array-like rows keep
+        // Array.from semantics, including length changes and iterator closing.
+        const iterator = row[Symbol.iterator]
+        if (iterator == null) return Array.from({ length: row.length }, (_, j) => cell(row[j], j))
+        if (iterator !== Array.prototype.values) {
+            const method = typeof iterator === 'function' ? () => Reflect.apply(iterator, row, []) : iterator
+            return Array.from({ [Symbol.iterator]: method }, cell)
+        }
+        // Allocate six slots for OHLCV without probing the source length. Only
+        // exhaustion yields undefined, since holes and undefined cells become null.
+        const values = iterator.call(row)
+        const next = (j: number) => {
+            const item = values.next()
+            return item.done ? undefined : cell(item.value, j)
+        }
+        const copy = [next(0), next(1), next(2), next(3), next(4), next(5)]
+        if (copy[5] === undefined) copy.length = copy.indexOf(undefined)
+        else for (const value of values) copy.push(cell(value, copy.length))
+        return copy
+    })
 }
 
 /** Copy JSON values without silently losing functions, non-finite numbers, or cycles. */
@@ -98,7 +97,7 @@ function jsonCopy(value: unknown, path: string, seen: WeakSet<object>, depth = -
     seen.add(value)
     try {
         if (Array.isArray(value)) {
-            if (depth === seriesPath.length && value[Symbol.iterator]) return copyRows(value, path, seen)
+            if (depth === seriesPath.length) return copyRows(value, path, seen)
             const next = seriesPath[depth] === null ? depth + 1 : -1
             return Array.from(value, (item, i) => item === undefined ? null : jsonCopy(item, `${path}[${i}]`, seen, next))
         }
@@ -162,8 +161,8 @@ export function copyChartState(input: unknown): ChartState {
             identity(overlay.uuid)
             overlays.set(overlay.uuid, overlay)
             record(overlay.dataExt, 'State overlay dataExt')
-            validateOverlay(Object.fromEntries(Object.entries(overlay)
-                .filter(([key]) => !['uuid', 'dataExt', 'dataSource'].includes(key))) as unknown as OverlayInput, true)
+            validateSavedOverlay(Object.fromEntries(Object.entries(overlay)
+                .filter(([key]) => !['uuid', 'dataExt', 'dataSource'].includes(key))) as unknown as OverlayInput)
             if (overlay.dataSource !== undefined &&
                 (typeof overlay.dataSource !== 'string' || overlay.data !== undefined)) {
                 throw new TypeError('State dataSource must reference another overlay without supplying data')
@@ -233,18 +232,6 @@ export function captureChartState(
     })
 }
 
-// Array indices precede other enumerable keys. Extra properties can contain
-// uncloneable values even when all candle columns are finite numbers.
-function hasExtraKeys(array: unknown[]): boolean {
-    const keys = Object.keys(array)
-    return keys.length !== array.length || (keys.length > 0 && keys[keys.length - 1] !== String(array.length - 1))
-}
-
-function checkRetainedRows(type: string, rows: any[]): void {
-    // Live data bypasses jsonCopy. Keep the original clone check for arbitrary values.
-    if (!isCandleOverlay(type) || hasExtraKeys(rows) || rows.some(hasExtraKeys)) structuredClone(rows)
-}
-
 /** Omitted data retains matching series. The main overlay can reuse the destination's main series. */
 export function restoreChartData(state: ChartState, current: Data): Data {
     const overlays = (current.panes || []).flatMap(pane => pane.overlays || []).filter(overlay => !overlay.prod)
@@ -257,11 +244,8 @@ export function restoreChartData(state: ChartState, current: Data): Data {
         // State rows were copied during validation and can become chart-owned arrays.
         const rows = (overlay.dataSource !== undefined ? rowsFor(saved.get(overlay.dataSource)!) :
             overlay.data || (byId.get(overlay.uuid) || (overlay.main ? main : undefined))?.data || []) as any[]
-        // A shared or retained series may have a different type from its new overlay.
-        if (!overlay.data) {
-            validateOverlay({ type: overlay.type, data: rows }, true)
-            if (overlay.dataSource === undefined) checkRetainedRows(overlay.type, rows)
-        }
+        // A retained array may be a proxy. Shared rows can have a different receiving type.
+        if (!overlay.data) copyOverlay({ type: overlay.type, data: rows }, true)
         resolved.set(overlay.uuid, rows)
         return rows
     }

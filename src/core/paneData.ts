@@ -1,5 +1,5 @@
 import type { Overlay, Pane, Script } from './dataHub'
-import { validateCandle, type Candle } from './candleData'
+import { copySeries, validateCandle, type Candle } from './candleData'
 
 /** A UUID, or a zero-based position resolved when the queued operation runs. */
 export type DataTarget = string | number
@@ -54,11 +54,24 @@ function fields(value: unknown, allowed: string[], label: string): asserts value
 }
 
 export function copyOverlay(input: OverlayPatch, required = false): Overlay {
-    validateOverlay(input, required)
+    validateOverlayFields(input, required)
+    if (input.data) validateOverlayData(input.type, input.data)
     return structuredClone(input) as Overlay
 }
 
-export function validateOverlay(input: OverlayPatch, required: boolean): void {
+/** jsonCopy produces plain arrays with own data properties, even for proxied input. */
+export function validateSavedOverlay(input: OverlayInput): void {
+    if (!input.data || (input.type !== 'Candles' && input.type !== 'CandlesPlus')) {
+        copyOverlay(input, true)
+        return
+    }
+    validateOverlayFields(input, true)
+    for (const row of input.data) validateCandle(row as Candle)
+    // Keep the clone check for the metadata after validating every candle.
+    structuredClone({ ...input, data: [] })
+}
+
+function validateOverlayFields(input: OverlayPatch, required: boolean): void {
     fields(input, ['type', 'name', 'main', 'data', 'settings', 'props'], 'overlay')
     if (required || 'type' in input) {
         if (typeof input.type !== 'string' || !input.type.trim()) {
@@ -81,7 +94,6 @@ export function validateOverlay(input: OverlayPatch, required: boolean): void {
             previous = row[0]
         }
     }
-    if (input.data) validateOverlayData(input.type, input.data)
 }
 
 export function copyOverlayPoint(row: OverlayRow): unknown[] {
@@ -107,20 +119,8 @@ export function copyIndicator(input: IndicatorPatch, required = false): Script {
     return structuredClone(input) as Script
 }
 
-export function isCandleOverlay(type: string | undefined): boolean {
-    return type === 'Candles' || type === 'CandlesPlus'
-}
-
 export function validateOverlayData(type: string | undefined, data: readonly unknown[]): void {
-    if (!isCandleOverlay(type)) return
-    if (!Array.isArray(data)) throw new TypeError('Series must be an array of candles')
-    let previous = -Infinity
-    for (let i = 0; i < data.length; i++) {
-        const row = data[i] as Candle
-        validateCandle(row)
-        if (row[0] <= previous) throw new RangeError('Series timestamps must be strictly increasing')
-        previous = row[0]
-    }
+    if (type === 'Candles' || type === 'CandlesPlus') copySeries(data as readonly Candle[])
 }
 
 export function copyPane(input: PaneInput, patch = false): Pane {

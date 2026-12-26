@@ -76,14 +76,13 @@ describe('chart state format', () => {
         expect(() => copyChartState(state)).toThrow('cycle')
     })
 
-    it('never sends the candle series through structuredClone during save or restore', () => {
-        const { data, snapshot } = fixture()
+    it('skips structuredClone only for detached candle data', () => {
+        const { snapshot } = fixture()
         const clone = vi.spyOn(globalThis, 'structuredClone')
         try {
             restoreChartData(copyChartState(snapshot(true)), {})
-            restoreChartData(snapshot(), data)
             for (const [value] of clone.mock.calls) {
-                expect(value).not.toHaveProperty('data')
+                expect((value as { data?: unknown[] }).data?.length ?? 0).toBe(0)
                 expect(Array.isArray(value)).toBe(false)
             }
         } finally { clone.mockRestore() }
@@ -151,6 +150,26 @@ describe('chart state format', () => {
             [1, 'sell'], [2, 'buy', 2, 3, 4, 5], [3, 'custom']
         ])
         expect(read).toHaveBeenCalledOnce()
+    })
+
+    it.each(['series', 'row'])('preserves clone errors for a retained proxy %s', target => {
+        const { snapshot, data, rows } = fixture()
+        if (target === 'series') data.panes![0].overlays![0].data = new Proxy(rows, {})
+        else rows[0] = new Proxy(rows[0], {})
+        const saved = snapshot(true)
+        expect(saved.panes[0].overlays[0].data).toEqual(rows)
+        expect(() => restoreChartData(snapshot(), data)).toThrow(expect.objectContaining({ name: 'DataCloneError' }))
+    })
+
+    it('reads a custom iterator getter once and handles array-like rows', () => {
+        const { snapshot, rows } = fixture()
+        const get = vi.fn(() => function* () { yield* [60000, 1, 2, 0, 1] })
+        Object.defineProperty(rows[0], Symbol.iterator, { get })
+        Object.defineProperty(rows[1], Symbol.iterator, { value: null })
+        expect(snapshot(true).panes[0].overlays[0].data).toEqual([
+            [60000, 1, 2, 0, 1], [120000, 1, 3, 0, 2, 7]
+        ])
+        expect(get).toHaveBeenCalledOnce()
     })
 
     it('validates retained and shared rows against the receiving overlay', () => {
