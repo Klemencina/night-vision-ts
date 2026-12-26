@@ -1899,27 +1899,26 @@ draw(ctx) { }
         const custom = await open([{ name: 'Candles', code }])
         const last = await open([])
         // The next chart must not see changes made to an open one
-        const { Candles } = last.chart.scriptHub.prefabs
-        Candles.static.yRange = () => [1, 0]
-        Candles.make = () => null
-        last.chart.scriptHub.iScripts.SMA.code.update = ''
+        const edited = await open([])
+        const { prefabs, iScripts } = edited.chart.scriptHub
+        prefabs.Candles.static.yRange = () => [1, 0]
+        prefabs.Candles.make = () => null
+        iScripts.SMA.code.update = ''
         const fresh = await open([])
-        await fresh.chart.addIndicator(0, { type: 'SMA', props: { length: 5 } })
-        const row = fresh.chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)
-        const all = [first, second, custom, last]
         // A redraw can still be pending after readiness. Compare the settled charts
         await new Promise(done => setTimeout(done, 300))
-        const pixels = all.map(({ root }) =>
+        const pixels = [first, second, custom, last, fresh].map(({ root }) =>
             [...root.querySelectorAll('canvas')].map(canvas =>
                 canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.join()
             ).join()
         )
-        all.forEach(({ chart }) => chart.destroy())
+        await fresh.chart.addIndicator(0, { type: 'SMA', props: { length: 5 } })
+        const row = fresh.chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)
         const sma = window.sampleRows().slice(-5).reduce((sum, x) => sum + x[4], 0) / 5
-        fresh.chart.destroy()
+        for (const { chart } of [first, second, custom, last, edited, fresh]) chart.destroy()
         return { same: pixels.map(image => image === pixels[0]), sma: Math.abs(row[1] - sma) < 1e-8 }
     })
-    assert.deepEqual(result, { same: [true, true, false, true], sma: true })
+    assert.deepEqual(result, { same: [true, true, false, true, true], sma: true })
 })
 
 test('loads current history when adding an indicator after local candle updates', async t => {
