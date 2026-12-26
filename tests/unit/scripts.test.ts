@@ -12,10 +12,24 @@ ${body}
 // A page has no parsed scripts until its first chart. Load a fresh module for each test.
 async function setup() {
     vi.resetModules()
-    const tools = (await import('../../src/core/navy/tools')).default
-    const decomment = vi.spyOn(tools, 'decomment')
+    const parsers: any[] = []
+    vi.doMock('../../src/core/navy/parser', async original => {
+        const { default: Parser } = await original<{ default: any }>()
+        return { default: class extends Parser {
+            constructor(src: string) {
+                super(src)
+                parsers.push(this)
+            }
+        } }
+    })
     const { Scripts } = await import('../../src/core/scripts')
-    return { decomment, Scripts }
+    return { parsers, Scripts }
+}
+
+function deepFreeze(value: any): void {
+    if (!value || typeof value !== 'object') return
+    Object.values(value).forEach(deepFreeze)
+    Object.freeze(value)
 }
 
 describe('shared built-in scripts', () => {
@@ -25,45 +39,79 @@ describe('shared built-in scripts', () => {
         warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
         error = vi.spyOn(console, 'error').mockImplementation(() => {})
     })
-    afterEach(() => { vi.restoreAllMocks() })
-
-    it('parses the bundled scripts once for all charts', async () => {
-        const { decomment, Scripts } = await setup()
-        const first = new Scripts('a')
-        await first.init()
-        // Indicators are parsed on load, overlays wait until they are drawn
-        expect(decomment).toHaveBeenCalledTimes(Object.keys(first.iScripts).length)
-
-        void first.prefabs.Candles.make
-        void first.prefabs.Candles.static
-        const parsed = decomment.mock.calls.length
-        expect(parsed).toBe(Object.keys(first.iScripts).length + 1)
-
-        const second = new Scripts('b')
-        await second.init()
-        await first.init()
-        expect(second.prefabs.Candles.make).toBe(first.prefabs.Candles.make)
-        expect(second.prefabs.Candles.static.yRange([[0, 1, 5, 0, 2]])).toEqual([5, 0])
-        expect(decomment).toHaveBeenCalledTimes(parsed)
+    afterEach(() => {
+        vi.doUnmock('../../src/core/navy/parser')
+        vi.restoreAllMocks()
     })
 
-    it('compiles every bundled overlay to the same code as the parser', async () => {
-        const { Scripts } = await setup()
-        const Parser = (await import('../../src/core/navy/parser')).default
-        const scripts = new Scripts('a')
-        await scripts.init()
-        const overlays = scripts.srcLib.flatMap(src => new Parser(src).overlays)
-        expect(Object.keys(scripts.prefabs)).toEqual(overlays.map(ov => ov.tagProps.name))
-        for (const ov of overlays) {
-            const prefab = scripts.prefabs[ov.tagProps.name]
-            expect(Object.keys(prefab))
-                .toEqual(['name', 'author', 'version', 'ctx', 'redrawOnCursor', 'make', 'static'])
-            expect(prefab.make.toString()).toBe(ov.prefab.toString())
-            expect(String(Object.entries(prefab.static))).toBe(String(Object.entries(ov.static)))
+    it('parses the bundled scripts once and compiles separate functions for each chart', async () => {
+        const { parsers, Scripts } = await setup()
+        const first = new Scripts('a'), second = new Scripts('b')
+        await first.init()
+        expect(parsers).toHaveLength(first.srcLib.length)
+        await second.init()
+        await first.init()
+        expect(parsers).toHaveLength(first.srcLib.length)
+
+        for (const name of Object.keys(first.prefabs)) {
+            const a = first.prefabs[name], b = second.prefabs[name]
+            expect(a.make).not.toBe(b.make)
+            expect(a.static).not.toBe(b.static)
+            for (const key of Object.keys(a.static)) expect(a.static[key]).not.toBe(b.static[key])
         }
-        // Errors in bundled code would otherwise appear only when the overlay is drawn
+    })
+
+    it('gives every chart the same scripts as a separate parser', async () => {
+        const { Scripts } = await setup()
+        const { default: Parser } = await vi.importActual<{ default: any }>('../../src/core/navy/parser')
+        for (const id of ['a', 'b', 'c']) {
+            const scripts = new Scripts(id)
+            await scripts.init()
+            const parsers = scripts.srcLib.map(src => new Parser(src))
+            const overlays = parsers.flatMap(x => x.overlays)
+            expect(Object.keys(scripts.prefabs)).toEqual(overlays.map(ov => ov.tagProps.name))
+            for (const ov of overlays) {
+                const prefab = scripts.prefabs[ov.tagProps.name]
+                expect(prefab.make.toString()).toBe(ov.prefab.toString())
+                expect(String(Object.entries(prefab.static))).toBe(String(Object.entries(ov.static)))
+            }
+            for (const ind of parsers.flatMap(x => x.indicators)) {
+                const { init, update, post, propsMeta } = ind
+                expect(scripts.iScripts[ind.tagProps.name])
+                    .toMatchObject({ code: { init, update, post }, propsMeta })
+            }
+        }
         expect(warn).not.toHaveBeenCalled()
         expect(error).not.toHaveBeenCalled()
+    })
+
+    it('never writes to the shared parse result', async () => {
+        const { parsers, Scripts } = await setup()
+        await new Scripts('a').init()
+        for (const parser of parsers) {
+            for (const ov of parser.overlays) {
+                deepFreeze(ov.tagProps)
+                for (const key of ['tagProps', 'src', 'flags', 'code', 'staticCode']) {
+                    expect(ov[key]).toBeDefined()
+                    Object.defineProperty(ov, key, { writable: false })
+                }
+            }
+            deepFreeze(parser.indicators)
+            Object.freeze(parser.overlays)
+            Object.freeze(parser)
+        }
+        const scripts = new Scripts('b')
+        await scripts.init()
+        // A frozen object would throw if a chart received it instead of a copy
+        for (const prefab of Object.values(scripts.prefabs)) {
+            prefab.static.extra = prefab.ctx = 'changed'
+            prefab.make = () => {}
+        }
+        for (const script of Object.values(scripts.iScripts)) {
+            script.code.init = script.name = 'changed'
+            script.propsMeta!.forEach(meta => { meta.def = 'changed' })
+            script.propsMeta!.push({ name: 'extra', type: 'number', def: 0 })
+        }
     })
 
     it('keeps changes to a built-in script on one chart', async () => {
@@ -71,7 +119,7 @@ describe('shared built-in scripts', () => {
         const first = new Scripts('a'), second = new Scripts('b')
         await first.init()
         await second.init()
-        const make = second.prefabs.Candles.make
+        const make = second.prefabs.Candles.make.toString()
         first.prefabs.Candles.make = () => 'changed'
         first.prefabs.Candles.ctx = 'changed'
         first.prefabs.Candles.static.yRange = () => null
@@ -86,7 +134,7 @@ describe('shared built-in scripts', () => {
         const third = new Scripts('c')
         await third.init()
         for (const chart of [second, third]) {
-            expect(chart.prefabs.Candles.make).toBe(make)
+            expect(chart.prefabs.Candles.make.toString()).toBe(make)
             expect(chart.prefabs.Candles.ctx).toBe('Canvas')
             expect(chart.prefabs.Candles.static.yRange([[0, 1, 5, 0, 2]])).toEqual([5, 0])
             expect(chart.prefabs.Spline.static).toEqual({})
@@ -105,12 +153,13 @@ describe('shared built-in scripts', () => {
         expect(first.prefabs.Candles.make({ lib: {} }).meta()).toBe(42)
         expect(first.prefabs.Candles.static).toEqual({})
         expect(first.prefabs.Custom).toBeDefined()
-        expect(second.prefabs.Candles.make).not.toBe(first.prefabs.Candles.make)
+        const make = second.prefabs.Candles.make.toString()
+        expect(first.prefabs.Candles.make.toString()).not.toBe(make)
         expect(second.prefabs.Candles.static.yRange).toBeTypeOf('function')
         expect(second.prefabs.Custom).toBeUndefined()
 
         await first.init()
-        expect(first.prefabs.Candles.make).toBe(second.prefabs.Candles.make)
+        expect(first.prefabs.Candles.make.toString()).toBe(make)
         expect(first.prefabs.Custom).toBeUndefined()
     })
 
@@ -122,13 +171,15 @@ describe('shared built-in scripts', () => {
         await expect(new Scripts('c').init()).resolves.toBeUndefined()
     })
 
-    it('fails while loading when the page forbids code generation', async () => {
+    it.each([0, 1])('fails while loading when code generation is blocked after %i charts', async count => {
         const { Scripts } = await setup()
+        for (let i = 0; i < count; i++) await new Scripts(`open-${i}`).init()
         const scripts = new Scripts('a')
         vi.stubGlobal('Function', function () { throw new EvalError('blocked by CSP') })
         try {
             await expect(scripts.init()).rejects.toThrow('blocked by CSP')
             expect(scripts.prefabs).toEqual({})
+            expect(error).toHaveBeenCalledOnce()
         } finally {
             vi.unstubAllGlobals()
         }

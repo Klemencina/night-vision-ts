@@ -1871,18 +1871,10 @@ test('caches the idle range tool and refreshes measurements across gaps', async 
     })
 })
 
-test('charts share compiled scripts while a custom override stays on its own chart', async t => {
+test('a custom override and edited built-in scripts stay on their own chart', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {
         const { NightVision } = await import('night-vision-ts')
-        const NativeFunction = window.Function
-        let compiled = 0
-        window.Function = new Proxy(NativeFunction, {
-            construct(target, args) {
-                if (args.at(-1).includes('$static')) compiled++
-                return new target(...args)
-            }
-        })
         const open = async scripts => {
             const root = document.createElement('div')
             document.body.append(root)
@@ -1896,7 +1888,7 @@ test('charts share compiled scripts while a custom override stays on its own cha
             await Promise.resolve()
             await chart.comp.getChart().whenReady()
             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
-            return { chart, root, compiled }
+            return { chart, root }
         }
         const code = `// NavyJS~0.2-lite
 [OVERLAY name=Candles, ctx=Canvas, version=1.0.0]
@@ -1906,7 +1898,14 @@ draw(ctx) { }
         const second = await open([])
         const custom = await open([{ name: 'Candles', code }])
         const last = await open([])
-        window.Function = NativeFunction
+        // The next chart must not see changes made to an open one
+        const { Candles } = last.chart.scriptHub.prefabs
+        Candles.static.yRange = () => [1, 0]
+        Candles.make = () => null
+        last.chart.scriptHub.iScripts.SMA.code.update = ''
+        const fresh = await open([])
+        await fresh.chart.addIndicator(0, { type: 'SMA', props: { length: 5 } })
+        const row = fresh.chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)
         const all = [first, second, custom, last]
         // A redraw can still be pending after readiness. Compare the settled charts
         await new Promise(done => setTimeout(done, 300))
@@ -1916,13 +1915,11 @@ draw(ctx) { }
             ).join()
         )
         all.forEach(({ chart }) => chart.destroy())
-        return {
-            compiled: all.map(chart => chart.compiled),
-            same: pixels.map(image => image === pixels[0])
-        }
+        const sma = window.sampleRows().slice(-5).reduce((sum, x) => sum + x[4], 0) / 5
+        fresh.chart.destroy()
+        return { same: pixels.map(image => image === pixels[0]), sma: Math.abs(row[1] - sma) < 1e-8 }
     })
-    // Static functions and the overlay itself compile separately
-    assert.deepEqual(result, { compiled: [2, 2, 4, 4], same: [true, true, false, true] })
+    assert.deepEqual(result, { same: [true, true, false, true], sma: true })
 })
 
 test('loads current history when adding an indicator after local candle updates', async t => {

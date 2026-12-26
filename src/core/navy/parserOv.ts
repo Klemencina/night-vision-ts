@@ -29,21 +29,17 @@ export default class ParserOV {
     tagProps: TagProps
     src: string
     flags: string
+    code!: string
+    staticCode!: string
     static!: Record<string, unknown>
     prefab!: Function
 
-    // A lazy overlay is compiled by the first compile() call
-    constructor(tagProps: string, src: string, lazy = false) {
+    constructor(tagProps: string, src: string) {
         this.tagProps = this.parseTagProps(tagProps)
         this.src = src
         this.flags = ''
 
-        if (!lazy) this.parseBody()
-    }
-
-    compile(): this {
-        if (!this.prefab) this.parseBody()
-        return this
+        this.parseBody()
     }
 
     parseTagProps(src: string): TagProps {
@@ -62,11 +58,15 @@ export default class ParserOV {
         code = this.prepFuncions2(code)
         code = this.prepFuncions3(code)
         
-        let blocks = tools.extractStaticBlocks(code)
-        this.static = this.wrapStatic(blocks) 
-        
-        code = this.renameStatic(code)
-        this.prefab = this.wrapTheCode(code, this.flags)
+        this.staticCode = tools.extractStaticBlocks(code)
+        this.code = this.renameStatic(code)
+        this.compile()
+    }
+
+    // Create new functions from the parsed code
+    compile(): void {
+        this.static = this.wrapStatic(this.staticCode)
+        this.prefab = this.wrapTheCode(this.code, this.flags)
     }
 
     prepFuncions1(code: string): string {
