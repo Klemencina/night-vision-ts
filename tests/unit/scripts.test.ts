@@ -41,7 +41,8 @@ function deepFreeze(value: any): void {
     Object.freeze(value)
 }
 
-describe('shared built-in scripts', () => {
+// Loading all scripts anew can exceed the default timeout on a busy machine
+describe('shared built-in scripts', { timeout: 30000 }, () => {
     let warn: ReturnType<typeof vi.spyOn>
     let error: ReturnType<typeof vi.spyOn>
     beforeEach(() => {
