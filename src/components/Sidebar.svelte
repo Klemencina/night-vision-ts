@@ -114,7 +114,6 @@
             return
         }
         ;[canvas, ctx] = result
-        canvas.addEventListener('contextrestored', resizeWatch)
 
         scale = getCurrentScale()
         update()

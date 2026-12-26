@@ -38,11 +38,6 @@ function setup(id: string, w: number, h: number): SetupResult {
     let ctx = canvas.getContext('2d', {})!
     applySize(canvas, ctx, w, h, dpr)
     ;(canvas as any).__nvjsDpr = { w, h, dpr } as CanvasMeta
-    // The browser can drop the bitmap and the scale, e.g. when the GPU process
-    // restarts. Forget the size, so the next resize() applies it again.
-    canvas.addEventListener('contextrestored', () => {
-        delete (canvas as any).__nvjsDpr
-    })
     // Fallback fix for Brave browser
     // https://github.com/brave/brave-browser/issues/1738
     const ctxWithBackup = ctx as CanvasRenderingContext2D & {

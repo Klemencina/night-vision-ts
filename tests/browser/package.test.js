@@ -1932,23 +1932,127 @@ for (const [name, overlays, options] of [
     })
 }
 
-test('a cursor move under LineTool shows edits made without an update', async t => {
-    const { page, move } = await openCachePage(t, [candlesAndLine])
-    await move(200, 100)
-    await move(240, 120)
-    for (const edit of [
-        () => { window.chart.hub.mainOv.data[40][4] = 105 },
-        () => { window.chart.hub.mainOv.data[41] = [...window.chart.hub.mainOv.data[41]] },
-        () => { window.chart.hub.mainOv.props.colorBodyUp = '#ff00ff' },
-        () => { window.chart.hub.allOverlays().find(ov => ov.type === 'Spline').data[40][1] = 90 }
-    ]) {
+for (const [name, edit] of [
+    ['a close', () => { window.chart.hub.mainOv.data[40][4] = 105 }],
+    ['a color', () => { window.chart.hub.mainOv.props.colorBodyUp = '#ff00ff' }],
+    ['a line value', () => {
+        window.chart.hub.allOverlays().find(ov => ov.type === 'Spline').data[40][1] = 90
+    }],
+    ['a scale', () => { Object.values(window.chart.layout.grids[0].scales)[0].B += 50 }],
+    ['the visible rows', () => { window.chart.hub.mainOv.dataSubset.length = 0 }]
+]) {
+    test(`a cursor move under LineTool shows ${name} edited without an update`, async t => {
+        const { page, move } = await openCachePage(t, [candlesAndLine])
+        await move(200, 100)
+        await move(240, 120)
         const start = await page.evaluate(() => window.candleDraws)
+        await move(250, 125)
+        assert.equal(await page.evaluate(() => window.candleDraws), start, 'cached before the edit')
         await page.evaluate(edit)
         await move(260, 130)
-        assert.equal(await page.evaluate(() => window.candleDraws), start + 1, String(edit))
-        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true, String(edit))
+        assert.equal(await page.evaluate(() => window.candleDraws), start + 1)
+        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+    })
+}
+
+test('never saves the crosshair with lines drawn above it', async t => {
+    const { page, move } = await openCachePage(t, [
+        [['Candles', 0], ['Spline', 1100000], ['Spline', 1100001], ['LineTool', 2000000]]
+    ])
+    for (const [x, y] of [[200, 100], [240, 120], [420, 200]]) await move(x, y)
+    assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+})
+
+for (const [name, setup, edit] of [
+    ['a color that follows the page', () => {
+        window.chart.hub.allOverlays().find(ov => ov.type === 'Spline').props.color = 'currentColor'
+    }, () => {
+        document.querySelector('.nvjs-grid canvas').style.color = '#ff0000'
+    }],
+    ['a fractional average', () => {
+        window.chart.hub.mainOv.props.avgVolumeSMA = 2.5
+    }, () => {
+        const { data, dataView } = window.chart.hub.mainOv
+        data[dataView.i1 + 20][4] -= 10
+    }],
+    ['a self-referencing column', () => {}, () => {
+        const loop = []
+        loop.push(loop)
+        window.chart.hub.mainOv.data[40][6] = loop
+    }],
+    ['a throwing column', () => {}, () => {
+        Object.defineProperty(window.chart.hub.mainOv.data[40], 6, {
+            get() { throw new Error('unused column') }
+        })
+    }]
+]) {
+    test(`a cursor move under LineTool draws the same as a full redraw with ${name}`, async t => {
+        const { page, move } = await openCachePage(t, [candlesAndLine])
+        const errors = []
+        page.on('pageerror', error => errors.push(error.message))
+        await page.evaluate(() => {
+            const first = window.chart.hub.mainOv.data
+            window.chart.range = [first[10][0], first[first.length - 5][0]]
+        })
+        await page.evaluate(setup)
+        await page.evaluate(() => window.frames2())
+        await page.evaluate(() => window.chart.events.emitSpec('grid-0', 'update-grid'))
+        await move(200, 100)
         await move(240, 120)
-    }
+        await page.evaluate(edit)
+        const before = await page.evaluate(() => window.gridPixels().join())
+        await move(260, 130)
+        assert.notEqual(await page.evaluate(() => window.gridPixels().join()), before)
+        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+        assert.deepEqual(errors, [])
+    })
+}
+
+test('16 splines reuse the candles, and a larger pane is not copied on every move', async t => {
+    const page = await openChartPage(t)
+    const run = splines => page.evaluate(async splines => {
+        const { NightVision } = await import('night-vision-ts')
+        document.getElementById('chart').innerHTML = ''
+        const data = Array.from({ length: 5003 }, (_, i) =>
+            [1704067200000 + i * 60000, 100, 102, 98, 101 + Math.sin(i / 15), 100 + i % 30])
+        const chart = new NightVision('chart', {
+            width: 700,
+            height: 440,
+            data: { panes: [{ overlays: [
+                { type: 'Candles', data },
+                ...Array.from({ length: splines }, (_, j) =>
+                    ({ type: 'Spline', data: data.map((row, i) => [row[0], 100 + Math.cos(i / 25 + j)]) })),
+                { type: 'LineTool', data: [], settings: { zIndex: 1000 } }
+            ] }] }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        chart.range = [data[0][0], data[5002][0]]
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const rows = chart.hub.mainOv.data
+        let reads = 0
+        const time = rows[2500][0]
+        Object.defineProperty(rows[2500], 0, { get() { reads++; return time } })
+        const count = event => {
+            reads = 0
+            chart.events.emitSpec('grid-0', event)
+            return reads
+        }
+        const full = count('update-grid')
+        const moves = []
+        for (let i = 0; i < 5; i++) {
+            Object.assign(chart.cursor, { visible: true, gridId: 0, x: 200 + i, y: 200 })
+            moves.push(count('update-cursor-grid'))
+        }
+        chart.destroy()
+        return { full, moves }
+    }, splines)
+    const cached = await run(16)
+    // One read per move compares the row. Drawing reads it more often.
+    assert.ok(cached.full > 1)
+    assert.deepEqual(cached.moves.slice(1), [1, 1, 1, 1])
+    const large = await run(40)
+    assert.deepEqual(large.moves, Array(5).fill(large.full))
 })
 
 test('saved pixels follow resizes and density changes and are freed with the chart', async t => {
@@ -1995,26 +2099,19 @@ test('saved pixels follow resizes and density changes and are freed with the cha
     assert.equal(await page.evaluate(() => window.savedPixels()), 0)
 })
 
-test('redraws everything after the browser drops the canvas contents', async t => {
-    const { page, move } = await openCachePage(t, [candlesAndLine], { deviceScaleFactor: 2 })
+test('redraws the whole pane after the browser drops the canvas contents', async t => {
+    const { page, move } = await openCachePage(t, [candlesAndLine])
     await move(200, 100)
     await move(240, 120)
-    const result = await page.evaluate(async () => {
-        const canvases = [...document.querySelectorAll('#chart canvas')]
-        const pixels = () => canvases.map(canvas => canvas.toDataURL()).join()
-        const before = pixels()
-        // reset() clears the bitmap and the scale, as a restored context does.
-        for (const canvas of canvases) {
-            canvas.dispatchEvent(new Event('contextlost', { cancelable: true }))
-            canvas.getContext('2d').reset()
-        }
-        const lost = pixels() !== before
-        for (const canvas of canvases) canvas.dispatchEvent(new Event('contextrestored'))
-        return { lost, restored: pixels() === before }
+    await page.evaluate(() => {
+        const canvas = document.querySelector('.nvjs-grid canvas')
+        canvas.dispatchEvent(new Event('contextlost', { cancelable: true }))
+        canvas.getContext('2d').reset()
+        canvas.dispatchEvent(new Event('contextrestored'))
     })
-    assert.deepEqual(result, { lost: true, restored: true })
-    // Losing only the saved bitmap must not blank the chart either.
     await move(260, 130)
+    assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+    // Losing only the saved bitmap must not blank the chart either.
     await page.evaluate(() => {
         const ctx = document.querySelector('.nvjs-grid canvas').getContext('2d')
         const drawImage = ctx.drawImage

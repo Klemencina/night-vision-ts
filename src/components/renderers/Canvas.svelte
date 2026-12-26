@@ -25,7 +25,8 @@
     let cachedLayout = null
     let cachedStates = []
     let cachedInputs = null
-    let toolPane = false
+    let toolLayers = [] // Reused layers of a pane with a drawing tool
+    let toolsRejected = false // Draw everything until the next update
 
     let rrUpdId = $derived(`rr-${id}-${rr.id}`)
     let gridUpdId = $derived(`grid-${id}`)
@@ -144,7 +145,7 @@
             return
         }
         ;[canvas, ctx] = result
-        canvas.addEventListener('contextrestored', resizeWatch)
+        canvas.addEventListener('contextrestored', invalidateCache)
         //update()
     }
 
@@ -158,12 +159,15 @@
 
         if (!ctx || !layout) return
         const resized = dpr.resize(canvas, ctx, layout.width, layout.height)
-        if (!cursorOnly || resized) invalidateCache()
+        if (!cursorOnly || resized) {
+            invalidateCache()
+            toolsRejected = false
+        }
         const prefix = cacheablePrefix()
         if (!prefix) releaseCache()
 
         let start = 0
-        if (prefix && cursorOnly && cacheMatches(prefix)) {
+        if (prefix && cursorOnly && cacheMatches()) {
             restoreCache(prefix)
             start = prefix
         } else {
@@ -175,10 +179,13 @@
             // Pans, zooms and ticks invalidate the bitmap on every frame.
             // Save it only when the cursor starts moving over a stable view.
             if (cursorOnly && prefix && i + 1 === prefix) {
-                if (cacheable) captureCache(prefix)
+                if (cacheable) captureCache()
             }
         }
-        if (!cacheable) invalidateCache()
+        if (!cacheable) {
+            invalidateCache()
+            toolsRejected ||= toolLayers.length > 0
+        }
 
         // TODO: css thing didn't work, coz canvas draws
         // through the border somehow. See Pane.svelte
@@ -202,17 +209,22 @@
     }
 
     function cacheablePrefix() {
-        toolPane = false
+        toolLayers = []
         if (!canvas.width || !canvas.height || canvas.width * canvas.height > maxCachePixels) {
             return 0
         }
         const prefix = staticPrefix()
-        if (prefix) return prefix
         // Under the drawing tools, limit the bitmaps of all panes together.
-        const scale = ctx.getTransform().a
-        if (props.width * props.height * scale * scale > maxCachePixels) return 0
-        toolPane = true
-        return layersBelowTools(rr.layers)
+        const scale = canvas.width / layout.width
+        if (prefix || toolsRejected ||
+            props.width * props.height * scale * scale > maxCachePixels) return prefix
+        toolLayers = layersBelowTools(rr.layers)
+        if (cachedInputs && toolLayers.length && !sameInputs(toolLayers, props, cachedInputs)) {
+            // Data edited in place. Its owner may keep editing it.
+            toolsRejected = true
+            toolLayers = []
+        }
+        return toolLayers.length
     }
 
     function staticPrefix() {
@@ -234,7 +246,7 @@
         return visibleData ? prefix : 0
     }
 
-    function cacheMatches(prefix) {
+    function cacheMatches() {
         if (!cacheCanvas || cachedLayers !== rr.layers || cachedLayout !== layout ||
             cacheContext.isContextLost?.() ||
             cacheCanvas.width !== canvas.width || cacheCanvas.height !== canvas.height ||
@@ -246,7 +258,7 @@
                 state.display !== layer.display || state.opacity !== layer.opacity ||
                 state.show !== layer.show || state.redrawOnCursor !== layer.redrawOnCursor) return false
         }
-        return !toolPane || sameInputs(rr.layers.slice(0, prefix), props, cachedInputs)
+        return true
     }
 
     // Erase the previous crosshair, peer guide and price lines. Copying these
@@ -285,9 +297,10 @@
         ctx.drawImage(cacheCanvas, left, top, width, height, left, top, width, height)
     }
 
-    function captureCache(prefix) {
-        const inputs = toolPane ? copyInputs(rr.layers.slice(0, prefix), props) : null
-        if (toolPane && !inputs) {
+    function captureCache() {
+        const inputs = toolLayers.length ? copyInputs(toolLayers, props) : null
+        if (toolLayers.length && !inputs) {
+            toolsRejected = true
             releaseCache()
             return
         }
