@@ -71,6 +71,7 @@
     let layout = $state.raw(null)
 
     let lastFlush = -Infinity
+    let lastDrawMs = 0
     let candleBacklog = null
     let updateRaf = null
     let initialization = Promise.resolve()
@@ -291,14 +292,21 @@
         updateRaf = null
         if (disposed) return
         const now = performance.now()
-        // Leave one tick in flight alone. Auto precision needs every layout sample.
+        // A slow worker alone shouldn't throttle cheap draws. Auto precision
+        // needs every layout sample, even during a backlog.
+        const interval = Math.min(120, 4 * lastDrawMs)
         if (candleBacklog?.candlesOnly && candleBacklog.pending > 1 &&
-            now - lastFlush < 120 && hub.allOverlays().every(ov => ov.settings?.precision !== undefined)) {
+            now - lastFlush < interval && hub.allOverlays().every(ov => ov.settings?.precision !== undefined)) {
             updateRaf = requestAnimationFrame(flushUpdate)
             return
         }
         lastFlush = now
         candleBacklog = null
+        drawUpdate()
+        lastDrawMs = performance.now() - now
+    }
+
+    function drawUpdate() {
         let { layout: needsLayout, emit, updateHash, content, refreshCursor } = pendingUpdate
         pendingUpdate = { layout: false, emit: false, updateHash: false, content: false, refreshCursor: null }
 

@@ -1745,7 +1745,28 @@ test('defers only superseded candle frames while a worker reply is pending', asy
         chart.events.on('test:$chart-pre-update', () => before++)
         chart.events.on('test:$chart-update', () => draws++)
         const counts = {}
+        // Simulate synchronous layout and canvas work independently of worker latency.
+        let cost = 1
+        chart.events.on('cost:update-pane', () => { clock += cost })
+        chart.hub.mainOv.settings.precision = 2
+        chart.update('layout', { immediate: true })
+        draws = before = 0
+        chart.ww.exec = async (...args) => {
+            const result = await exec(...args)
+            if (args[0] === 'update-data') {
+                // One frame between each pair of slow replies, with a 1 ms draw.
+                clock += 25
+                await frame()
+            }
+            return result
+        }
+        await Promise.all(Array.from({ length: 6 }, (_, i) => tick(181 + i)))
+        await frame()
+        counts.cheap = [draws, before]
+
+        cost = 35
         for (const mode of ['deadline', 'cursor', 'immediate', 'mixed', 'auto', 'invalid', 'error', 'failedTail', 'destroy']) {
+            const start = clock
             chart.hub.mainOv.settings.precision = mode === 'auto' ? undefined : 2
             chart.update('layout', { immediate: true })
             draws = before = 0
@@ -1769,7 +1790,7 @@ test('defers only superseded candle frames while a worker reply is pending', asy
             await first
             await held
             if (mode === 'invalid') await tick(NaN).catch(() => {})
-            clock += 119
+            clock = start + 119
             await frame()
             counts[mode] = [draws]
             if (mode === 'deadline') clock++
@@ -1794,10 +1815,11 @@ test('defers only superseded candle frames while a worker reply is pending', asy
         }
         return counts
     })
-    // Draws at 119 ms, after the intervention and after drain, then pre-update
+    // Draws before and after the intervention and after drain, then pre-update
     // hooks, worker calls and rejections. Immediate also records the synchronous draw.
     assert.deepEqual(result, {
         deadline: [0, 1, 2, 2, 4, 0],
+        cheap: [6, 6],
         same: true,
         cursor: [0, 1, 2, 2, 4, 0],
         immediate: [0, 1, 1, 2, 2, 4, 0],
