@@ -967,7 +967,7 @@ class NightVision {
                 break
             case 'data':
                 const range = this.range
-                this.scan.calcIndexOffsets(opt.changes)
+                this.scan.calcIndexOffsets()
                 if (range) {
                     this.hub.updateRange(range, opt.changes)
                 }

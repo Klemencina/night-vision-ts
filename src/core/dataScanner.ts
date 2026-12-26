@@ -1,8 +1,8 @@
 // Data meta-analysis (detects starting range, interval, etc)
 // + tracks changes in the pane/overlay order
 
-import Utils, { scanIndexOffset, type IndexScan } from '../stuff/utils'
-import DataHub, { changedSources } from './dataHub'
+import Utils from '../stuff/utils'
+import DataHub from './dataHub'
 import type { Overlay } from './dataHub'
 
 class DataScanner {
@@ -15,7 +15,6 @@ class DataScanner {
     ibMode: boolean
     panesHash: string
     private inferredOffsets = new WeakMap<object, number>()
-    private scans = new Map<Overlay, { main: any[], data: any[], state: IndexScan }>()
 
     constructor() {
         this.props = null
@@ -91,37 +90,20 @@ class DataScanner {
         }
     }
 
-    calcIndexOffsets(changes?: ReadonlyMap<Overlay, number>): void {
-        if (!this.hub?.data?.indexBased) {
-            this.scans.clear()
-            return
-        }
-        const previous = this.scans
-        this.scans = new Map()
+    calcIndexOffsets(): void {
+        if (!this.hub?.data?.indexBased) return
         this.all = Utils.allOverlays(this.hub.data.panes)
         const mainOv = this.all.find((ov: any) => ov.main) || this.all[0]
         this.main = mainOv?.data || []
-        const sources = changedSources(changes)
         for (const ov of this.all) {
             const inferred = this.inferredOffsets.get(ov)
             if (ov.indexOffset != null && ov.indexOffset !== inferred) {
                 this.inferredOffsets.delete(ov)
                 continue
             }
-            let offset = 0
-            if (ov.data && ov.data !== this.main) {
-                const data = ov.data
-                const cached = previous.get(ov)
-                // A plain update('data') can follow arbitrary in-place edits.
-                // Both cursor rows must be intact because a match peeks ahead.
-                const resume = sources && cached?.main === this.main && cached.data === data &&
-                    cached.state.i < (sources.get(this.main) ?? this.main.length) &&
-                    cached.state.j < (sources.get(data) ?? data.length)
-                    ? cached.state : undefined
-                offset = scanIndexOffset(this.main, data, resume, state => {
-                    this.scans.set(ov, { main: this.main, data, state })
-                })
-            }
+            const offset = ov.data === this.main
+                ? 0
+                : Utils.findIndexOffset(this.main, ov.data || [])
             ov.indexOffset = offset
             this.inferredOffsets.set(ov, offset)
         }

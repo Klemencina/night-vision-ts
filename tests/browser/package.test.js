@@ -497,31 +497,32 @@ for (const format of ['esm', 'umd']) {
                     await checkSma(page)
                 })
 
-                if (indexBased) await t.test('skips staggered history after a worker tick', async () => {
+                if (indexBased) await t.test('aligns a sparse overlay after a worker tick', async () => {
                     const result = await page.evaluate(async () => {
                         const chart = window.chart
                         const rows = chart.hub.mainOv.data
                         const id = await chart.addOverlay(0, {
-                            type: 'Spline', data: rows.slice(5).map(([t]) => [t + 30000, 100])
+                            type: 'Spline', data: [0, 20, 40, 60].map(i => [rows[i][0] + 30000, 100])
                         })
                         const range = [...chart.range]
+                        const timestamp = rows[47][0]
                         try {
                             chart.range = [50, 79]
-                            const data = chart.hub.allOverlays().find(ov => ov.uuid === id).data
+                            const overlay = chart.hub.allOverlays().find(ov => ov.uuid === id)
                             let reads = 0
-                            const time = data[10][0]
-                            Object.defineProperty(data[10], 0, { get() { reads++; return time } })
+                            Object.defineProperty(rows[47], 0, {
+                                configurable: true, get() { reads++; return timestamp }
+                            })
+                            overlay.data[2][0] -= 30000
                             await chart.updateCandle([...rows.at(-1)])
-                            const tickReads = reads
-                            data[20][0] -= 30000
-                            chart.update('data')
-                            return { tickReads, offset: chart.hub.allOverlays().find(ov => ov.uuid === id).indexOffset }
+                            return { reads, offset: overlay.indexOffset }
                         } finally {
+                            rows[47] = [timestamp, ...rows[47].slice(1)]
                             await chart.removeOverlay(0, id)
                             chart.range = range
                         }
                     })
-                    assert.deepEqual(result, { tickReads: 0, offset: 5 })
+                    assert.deepEqual(result, { reads: 0, offset: 38 })
                     await checkSma(page)
                 })
 

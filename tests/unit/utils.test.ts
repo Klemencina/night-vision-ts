@@ -168,6 +168,26 @@ describe('Utils TypeScript Migration', () => {
     })
 
     describe('findIndexOffset', () => {
+        it('skips gaps but keeps anchors when the estimated stride overshoots', () => {
+            let reads = 0
+            const main = Array.from({ length: 6000 }, (_, i) => {
+                const row = [i * 2, i]
+                Object.defineProperty(row, 0, { get() { reads++; return i * 2 } })
+                return row
+            })
+            const sparse = Array.from({ length: 100 }, (_, i) => [120 * i + 1, i])
+            sparse[50][0]--
+            expect(Utils.findIndexOffset(main, sparse)).toBe(2950)
+            expect(reads).toBeLessThan(1000)
+            sparse[2][0] = 132
+            expect(Utils.findIndexOffset(main, sparse)).toBe(0)
+        })
+
+        it('keeps the last duplicate when a jump lands inside a matching run', () => {
+            const main = [0, 1, 2, 4, 4, 4, 4, 5, 6, 7, 8, 9].map(t => [t, 0])
+            expect(Utils.findIndexOffset(main, [[0.5, 1], [4, 1], [8.5, 1]])).toBe(5)
+        })
+
         it('finds either offset direction and restarts agreement after a gap', () => {
             const main = [0, 1, 2, 3, 4, 5].map(t => [t, t])
             expect(Utils.findIndexOffset(main, main.slice(2))).toBe(2)

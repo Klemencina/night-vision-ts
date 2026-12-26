@@ -41,57 +41,6 @@ export function upperBound(arr: TimeSeries, t: number): number {
     return lo
 }
 
-export interface IndexScan {
-    i: number
-    j: number
-    offset: number
-    matches: number
-    consistent: boolean
-}
-
-export function scanIndexOffset(
-    mainTs: TimeSeries, ts: TimeSeries, resume?: IndexScan,
-    save?: (state: IndexScan) => void
-): number {
-    if (!mainTs.length || !ts.length) return 0
-    const start = Math.max(mainTs[0][0], ts[0][0])
-    const end = Math.min(mainTs[mainTs.length - 1][0], ts[ts.length - 1][0])
-    if (start > end) return 0
-
-    let { i, j, offset, matches, consistent } = resume ?? {
-        i: lowerBound(mainTs, start), j: lowerBound(ts, start),
-        offset: 0, matches: 0, consistent: true
-    }
-    while (i < mainTs.length && j < ts.length) {
-        // Leave room for the two live rows and duplicate timestamp lookahead.
-        if (save && (i >= mainTs.length - 3 || j >= ts.length - 3)) {
-            save({ i, j, offset, matches, consistent })
-            save = undefined
-        }
-        const mainTime = mainTs[i][0]
-        const time = ts[j][0]
-        if (mainTime < time) {
-            i++
-        } else if (time < mainTime) {
-            j++
-        } else {
-            // Match the last row for each distinct timestamp.
-            while (i + 1 < mainTs.length && mainTs[i + 1][0] === mainTime) i++
-            while (j + 1 < ts.length && ts[j + 1][0] === time) j++
-            const nextOffset = i - j
-            if (matches && nextOffset !== offset) consistent = false
-            matches = matches && nextOffset === offset ? matches + 1 : 1
-            offset = nextOffset
-            if (matches === 3) return offset
-            i++
-            j++
-        }
-    }
-    // A new live series may share only one or two timestamps with history.
-    // Use those anchors when they agree instead of placing it at bar zero.
-    return consistent && matches ? offset : 0
-}
-
 // Window type with custom properties
 declare global {
     interface Window {
@@ -506,7 +455,51 @@ export default {
     // Calculate an index offset for a timeseries
     // against the main ts. (for indexBased mode)
     findIndexOffset(mainTs: TimeSeries, ts: TimeSeries): number {
-        return scanIndexOffset(mainTs, ts)
+        if (!mainTs.length || !ts.length) return 0
+        const start = Math.max(mainTs[0][0], ts[0][0])
+        const end = Math.min(mainTs[mainTs.length - 1][0], ts[ts.length - 1][0])
+        if (start > end) return 0
+
+        let i = lowerBound(mainTs, start)
+        let j = lowerBound(ts, start)
+        let offset = 0
+        let matches = 0
+        let consistent = true
+        // Estimate how many main rows lie between overlay points.
+        const stride = Math.floor(mainTs.length / ts.length)
+        while (i < mainTs.length && j < ts.length) {
+            const mainTime = mainTs[i][0]
+            const time = ts[j][0]
+            if (mainTime < time) {
+                // Sorted timestamps make the jump safe even with irregular gaps.
+                // Landing on an equal timestamp keeps the last duplicate in play.
+                const probe = i + stride - 1
+                if (stride > 2 && probe < mainTs.length && mainTs[probe][0] <= time) {
+                    i = probe
+                } else {
+                    // A point strictly between two candles cannot match either.
+                    i++
+                    if (i < mainTs.length && mainTs[i][0] > time) j++
+                }
+            } else if (time < mainTime) {
+                j++
+                if (j < ts.length && ts[j][0] > mainTime) i++
+            } else {
+                // Match the last row for each distinct timestamp.
+                while (i + 1 < mainTs.length && mainTs[i + 1][0] === mainTime) i++
+                while (j + 1 < ts.length && ts[j + 1][0] === time) j++
+                const nextOffset = i - j
+                if (matches && nextOffset !== offset) consistent = false
+                matches = matches && nextOffset === offset ? matches + 1 : 1
+                offset = nextOffset
+                if (matches === 3) return offset
+                i++
+                j++
+            }
+        }
+        // A new live series may share only one or two timestamps with history.
+        // Use those anchors when they agree instead of placing it at bar zero.
+        return consistent && matches ? offset : 0
     },
 
     // Format cash values
