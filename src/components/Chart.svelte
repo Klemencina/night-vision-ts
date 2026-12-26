@@ -3,6 +3,7 @@
     // Also, main event router, root of 'update' events
 
     import { onMount, onDestroy, untrack } from 'svelte'
+    import { onFullUpload } from '../core/se/seClient'
     import Cursor from '../core/cursor'
     import DataHub from '../core/dataHub'
     import MetaHub from '../core/metaHub'
@@ -72,7 +73,6 @@
 
     let updateRaf = null
     let initialization = Promise.resolve()
-    let pendingSeries = null
     let disposed = false
     let cursorHideTimer = null
     let lastCursorTimestamp = null
@@ -99,11 +99,6 @@
         events.on('chart:update-layout', update)
         events.on('chart:update-crosshair', () => update({ layout: false, cursorOnly: true }, false))
         events.on('chart:full-update', fullUpdate)
-        events.on('chart:scripts-executing', source => {
-            if (disposed || !pendingSeries || pendingSeries.source !== source || hub.data !== source) return
-            drawSeries(pendingSeries.reuse)
-            pendingSeries = null
-        })
         return () => {
             // Clean-up event listeners on 'chart' component
             events.off('chart')
@@ -116,6 +111,7 @@
 
     onDestroy(() => {
         disposed = true
+        onFullUpload.delete(hub.se)
         if (updateRaf !== null) cancelAnimationFrame(updateRaf)
         updateRaf = null
         clearTimeout(cursorHideTimer)
@@ -338,15 +334,19 @@
     }
 
     // Pane components own positional event subscriptions and grid resources.
+    function paneIds() {
+        return JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
+    }
+
     function remountPanes() {
-        const paneIds = JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
-        if (paneIds === renderedPaneIds) return false
-        renderedPaneIds = paneIds
+        const ids = paneIds()
+        if (ids === renderedPaneIds) return false
+        renderedPaneIds = ids
         chartRR++
         return true
     }
 
-    function drawSeries(reuse) {
+    function drawSeries() {
         scan.updatePanesHash()
         // The final update still owns the public cursor notification.
         const timestamp = lastCursorTimestamp
@@ -356,8 +356,6 @@
             for (const grid of layout.grids) grid.drawOnMount = true
             refreshSelection(false)
         } else {
-            // Batches can replace overlay objects without changing their IDs.
-            if (!reuse) events.emit('remake-grid')
             update({ immediate: true, refreshCursor: true }, false)
             events.emit('update-legend')
         }
@@ -380,42 +378,54 @@
         }
         // History prepends shift bar indices while keeping the same candles visible.
         if (opt.range) rangeUpdate(opt.range)
-        const scripted = opt.series && hub.panes().some(pane => pane.scripts?.length)
-        if (scripted && replace) {
-            if (cursor.mode === 'explore') cursor.clearSelection()
-            // Keep the pane and overlay definitions, but never mix symbols.
-            for (const ov of hub.allOverlays()) if (ov.prod) ov.data = []
-        }
         scan.calcIndexOffsets()
         hub.calcSubset(range)
         hub.init(hub.data)
         hub.detectMain()
         const reuse = previousMain && previousMain === hub.mainOv
-        // A second paint only pays when the worker scans much more than we draw.
-        const preview = scripted && scan.main.length >= 10000 &&
-            scan.main.length > 10 * hub.mainOv.dataSubset.length
+        // New overlay objects under unchanged pane IDs need a grid rebuild.
+        // Leave that to the final paint so a drag only loses its pointer once.
+        const preview = opt.series && hub.panes().some(pane => pane.scripts?.length) &&
+            scan.main.length > 10000 &&
+            scan.main.length > 10 * hub.mainOv.dataSubset.length &&
+            (reuse || paneIds() !== renderedPaneIds)
         function resetMeta() {
             meta.init(props)
             meta.restore()
         }
-        // Keep the current scale and legend functions for in-place series changes.
+        let cleared = false, painted = false
+        function prepareSeries() {
+            if (replace) {
+                if (cursor.mode === 'explore') cursor.clearSelection()
+                for (const ov of hub.allOverlays()) if (ov.prod) ov.data = []
+                hub.updateRange(range)
+                cleared = true
+            }
+            if (!preview) return
+            return () => {
+                if (disposed || source !== hub.data) return
+                drawSeries()
+                painted = true
+            }
+        }
+        if (opt.series) onFullUpload.set(hub.se, prepareSeries)
+        else onFullUpload.delete(hub.se)
         if (preview && reuse) meta.calcOhlcMap()
         else resetMeta()
-        pendingSeries = preview ? { source, reuse } : null
         try {
             await hub.loadScripts(true)
         } catch (error) {
             if (disposed) return
             if (source !== hub.data) throw error
             if (preview && reuse) resetMeta()
-            if (scripted && replace) {
+            if (cleared) {
                 events.emitSpec('se', 'series-failed')
-                if (!preview || pendingSeries) update({ immediate: true, refreshCursor: true }, false)
+                if (!painted) update({ immediate: true, refreshCursor: true }, false)
             }
             events.emit('remake-grid')
             throw error
         } finally {
-            if (pendingSeries?.source === source) pendingSeries = null
+            if (onFullUpload.get(hub.se) === prepareSeries) onFullUpload.delete(hub.se)
         }
         if (disposed || source !== hub.data) return
         if (preview && reuse) resetMeta()

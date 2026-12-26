@@ -20,6 +20,10 @@ interface PaneData {
     overlays?: any[]
 }
 
+// Full uploads can invalidate old indicator rows. Incremental updates bypass
+// this hook and keep their rows for the worker to patch.
+export const onFullUpload = new WeakMap<SeClient, () => (() => void) | undefined>()
+
 class SeClient {
     chart: Chart
     ww: WebWork | null
@@ -146,11 +150,12 @@ class SeClient {
             return
         }
         const source = this.hub?.data
+        const prepare = hasScripts ? onFullUpload.get(this) : undefined
+        const paint = prepare?.()
         await this.sendData(!hasScripts)
-        // Post the calculation before painting. Otherwise a slow draw can
-        // delay processing the upload acknowledgement and leave the worker idle.
+        // Dispatch first so painting cannot hold up the worker.
         const execution = this.execScripts()
-        if (hasScripts) this.hub.events?.emitSpec?.('chart', 'scripts-executing', source)
+        if (paint && prepare === onFullUpload.get(this)) paint()
         await execution
         if (source === this.hub?.data) this.retryScripts = false
     }

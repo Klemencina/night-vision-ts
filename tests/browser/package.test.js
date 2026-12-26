@@ -453,6 +453,8 @@ for (const indexBased of [false, true]) {
             let release
             let started
             let fail = false
+            let remakes = 0
+            c.events.on('test:remake-grid', () => remakes++)
             c.ww.exec = async (type, ...args) => {
                 if (type === 'exec-all-scripts') {
                     await new Promise(resolve => {
@@ -464,6 +466,7 @@ for (const indexBased of [false, true]) {
                 return exec(type, ...args)
             }
             const hold = async operation => {
+                remakes = 0
                 const entered = new Promise(resolve => { started = resolve })
                 let settled = false
                 const pending = operation().finally(() => { settled = true })
@@ -471,7 +474,7 @@ for (const indexBased of [false, true]) {
                 await frame()
                 await frame()
                 const view = {
-                    settled,
+                    settled, remakes,
                     pixels: window.chartPixels(),
                     candles: window.hasCandlePixels(),
                     close: Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent),
@@ -488,6 +491,7 @@ for (const indexBased of [false, true]) {
                 return view
             }
             const before = window.chartPixels()
+            const small = await hold(() => c.setSeries(rows.slice(0, 10000)))
             const swap = await hold(() => c.setSeries(rows))
             const count = window.indicator().data.length
             const older = window.sampleRows(10, rows[0][0] - 600000)
@@ -501,12 +505,15 @@ for (const indexBased of [false, true]) {
             c.ww.exec = exec
             await c.updateCandle(rows.at(-1))
             return {
-                changed: before !== swap.pixels, swap: { ...swap, pixels: undefined }, count,
+                skipped: before === small.pixels, changed: small.pixels !== swap.pixels, swap: { ...swap, pixels: undefined }, count,
                 prepend: { ...prepend, pixels: undefined }, failed: failed.failed, afterError,
                 errorClose, last: rows.at(-1)[4], previous: rows.at(-2)[4],
                 recovered: window.indicator().data.at(-1)[1], expected: window.expectedSma()
             }
         })
+        assert.equal(result.skipped, true)
+        assert.equal(result.swap.remakes, 0)
+        assert.equal(result.prepend.remakes, 0)
         assert.equal(result.changed, true)
         assert.equal(result.swap.candles, true)
         assert.equal(result.swap.settled, false)

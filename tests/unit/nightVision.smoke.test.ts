@@ -744,6 +744,17 @@ describe('pane and overlay API queue', () => {
         } finally { chart.destroy() }
     })
 
+    it('keeps prepended indicator rows when the current main overlay is reselected', async () => {
+        const { chart, controller } = createChart()
+        try {
+            await chart.batch(batch => {
+                batch.prependSeries([[-60000, 1, 2, 0, 1]])
+                batch.updateOverlay(0, 0, { main: true })
+            })
+            expect(controller.fullUpdate).toHaveBeenCalledWith({ series: 'prepend', resetRange: false })
+        } finally { chart.destroy() }
+    })
+
     it('marks a batched main overlay replacement even when it follows a prepend', async () => {
         const { chart, controller } = createChart()
         chart.data.indexBased = true

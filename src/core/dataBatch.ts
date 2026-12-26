@@ -124,7 +124,7 @@ export default class DataBatch {
             this.sourceChanged = true
             this.prepended = 0
         }
-        if (next.main) this.selectMain(overlay)
+        if (next.main && overlay !== this.main()) this.selectMain(overlay)
         Object.assign(overlay, next, {
             settings: { ...overlay.settings, ...next.settings }, props: { ...overlay.props, ...next.props }
         })

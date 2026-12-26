@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import SeClients, { SeClient } from '../../src/core/se/seClient'
+import SeClients, { SeClient, onFullUpload } from '../../src/core/se/seClient'
 import DataHub, { Overlay } from '../../src/core/dataHub'
 import Events from '../../src/core/events'
 
@@ -47,6 +47,25 @@ describe('indicator update responses', () => {
 })
 
 describe('indicator history uploads', () => {
+    it('only prepares a full upload and paints after dispatch', async () => {
+        const commands: string[] = []
+        const exec = vi.fn(async (type: string) => {
+            commands.push(type)
+            return {}
+        })
+        const client = new SeClient('full-only', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
+        const mainOv = { data: [[0, 1]] }
+        client.setRefs({ mainOv, panes: () => [{ scripts: [{}] }], allOverlays: () => [mainOv] }, { tf: 60000 })
+        onFullUpload.set(client, () => {
+            commands.push('prepare')
+            return () => commands.push('paint')
+        })
+        await client.updateData()
+        expect(commands).toEqual(['update-data'])
+        await client.uploadAndExec()
+        expect(commands).toEqual(['update-data', 'prepare', 'upload-data', 'exec-all-scripts', 'paint'])
+    })
+
     it('ignores a previous symbol response until the new upload is acknowledged', async () => {
         const exec = vi.fn().mockResolvedValue({})
         const client = new SeClient('switch', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
