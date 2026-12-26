@@ -2055,6 +2055,12 @@ test('a missing pane or replaced output during live ticks invalidates the next r
             await chart.setSeries(rows.slice(0, i + 5))
             results.push(structuredClone({ calls, actual: output().data, expected: window.indicator().data }))
         }
+        // An application can also replace a generated array between refreshes.
+        calls.length = 0
+        output().data = output().data.slice()
+        await chart.setSeries(rows)
+        await chart.setSeries(rows)
+        results.push(structuredClone({ calls, actual: output().data, expected: window.indicator().data }))
         chart.destroy()
         return results
     })

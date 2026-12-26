@@ -198,6 +198,17 @@ class SeClient {
         }
     }
 
+    private outputsMatch(base: EditBase): boolean {
+        // Fresh chart.data objects often omit generated overlays. If any
+        // remain, every one must still own the array updated by live ticks.
+        const pending = new Set(base.rows.keys())
+        for (const ov of this.hub.allOverlays()) {
+            if (!ov.prod) continue
+            if (!pending.delete(ov.uuid) || base.rows.get(ov.uuid) !== ov.data) return false
+        }
+        return pending.size === 0 || pending.size === base.rows.size
+    }
+
     async uploadAndExec(edit = false): Promise<void> {
         const base = this.editBase
         this.editBase = undefined
@@ -228,16 +239,16 @@ class SeClient {
         }
         // Skip packing on an obvious symbol switch. The worker still checks
         // the entire prefix by value before changing any script state.
-        const sameSeries = base && keys && base.layout === layout && keep.length === keys.size &&
+        const sameSeries = !edit && base && keys && base.layout === layout && keep.length === keys.size &&
             (main.type === 'Candles' || main.type === 'CandlesPlus') &&
-            base.first.every((v, i) => Object.is(v, first[i]))
+            base.first.every((v, i) => Object.is(v, first[i])) && this.outputsMatch(base)
         const history = ww && keys && base && base.revision === revision &&
             base.tf === tf && base.precision === precision && (edit ? base.main === main.uuid : sameSeries) &&
             packRows(main.data, 1)
         if (history && base && !edit && ww) {
             const panes = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
-            if (!panes) return this.uploadAndExec()
             if (this.hub.mainOv !== main) return
+            if (!panes || !this.outputsMatch(base)) return this.uploadAndExec()
             for (const pane of panes) {
                 for (const ov of pane.overlays) {
                     const rows = base.rows.get(ov.previous)
