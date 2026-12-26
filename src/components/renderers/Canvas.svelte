@@ -7,6 +7,7 @@
     import { onMount, onDestroy, untrack } from 'svelte'
     import Events from '../../core/events'
     import dpr from '../../stuff/dprCanvas'
+    import { copyInputs, layersBelowTools, sameInputs } from '../../core/cursorCache'
 
     let { id, props = {}, rr = {}, layout: initialLayout = {} } = $props()
 
@@ -23,6 +24,8 @@
     let cachedLayers = null
     let cachedLayout = null
     let cachedStates = []
+    let cachedInputs = null
+    let toolPane = false
 
     let rrUpdId = $derived(`rr-${id}-${rr.id}`)
     let gridUpdId = $derived(`grid-${id}`)
@@ -160,12 +163,9 @@
         if (!prefix) releaseCache()
 
         let start = 0
-        if (prefix && cursorOnly && cacheMatches()) {
+        if (prefix && cursorOnly && cacheMatches(prefix)) {
             restoreCache(prefix)
             start = prefix
-            // Drop the crosshair path of the last frame, in case the next
-            // layer draws without calling beginPath().
-            ctx.beginPath()
         } else {
             ctx.clearRect(0, 0, layout.width, layout.height)
         }
@@ -175,7 +175,7 @@
             // Pans, zooms and ticks invalidate the bitmap on every frame.
             // Save it only when the cursor starts moving over a stable view.
             if (cursorOnly && prefix && i + 1 === prefix) {
-                if (cacheable) captureCache()
+                if (cacheable) captureCache(prefix)
             }
         }
         if (!cacheable) invalidateCache()
@@ -202,22 +202,39 @@
     }
 
     function cacheablePrefix() {
+        toolPane = false
         if (!canvas.width || !canvas.height || canvas.width * canvas.height > maxCachePixels) {
             return 0
         }
+        const prefix = staticPrefix()
+        if (prefix) return prefix
+        // Under the drawing tools, limit the bitmaps of all panes together.
+        const scale = ctx.getTransform().a
+        if (props.width * props.height * scale * scale > maxCachePixels) return 0
+        toolPane = true
+        return layersBelowTools(rr.layers)
+    }
+
+    function staticPrefix() {
         let prefix = 0
+        let dynamic = false
         let visibleData = false
-        // Layers are drawn bottom to top. Everything from the first
-        // cursor-dependent layer up is redrawn over the saved pixels.
         for (const layer of rr.layers) {
-            if (layer.redrawOnCursor !== false) break
-            visibleData = visibleData || (layer.ovSrc && layer.display)
-            prefix++
+            if (layer.ovSrc) {
+                if (layer.redrawOnCursor !== false) return 0
+                visibleData = visibleData || layer.display
+            }
+            if (layer.redrawOnCursor === false) {
+                if (dynamic) return 0
+                prefix++
+            } else {
+                dynamic = true
+            }
         }
         return visibleData ? prefix : 0
     }
 
-    function cacheMatches() {
+    function cacheMatches(prefix) {
         if (!cacheCanvas || cachedLayers !== rr.layers || cachedLayout !== layout ||
             cacheContext.isContextLost?.() ||
             cacheCanvas.width !== canvas.width || cacheCanvas.height !== canvas.height ||
@@ -229,7 +246,7 @@
                 state.display !== layer.display || state.opacity !== layer.opacity ||
                 state.show !== layer.show || state.redrawOnCursor !== layer.redrawOnCursor) return false
         }
-        return true
+        return !toolPane || sameInputs(rr.layers.slice(0, prefix), props, cachedInputs)
     }
 
     // Erase the previous crosshair, peer guide and price lines. Copying these
@@ -268,7 +285,12 @@
         ctx.drawImage(cacheCanvas, left, top, width, height, left, top, width, height)
     }
 
-    function captureCache() {
+    function captureCache(prefix) {
+        const inputs = toolPane ? copyInputs(rr.layers.slice(0, prefix), props) : null
+        if (toolPane && !inputs) {
+            releaseCache()
+            return
+        }
         if (!cacheCanvas) {
             cacheCanvas = document.createElement('canvas')
             cacheContext = cacheCanvas.getContext('2d')
@@ -282,6 +304,7 @@
         if (cacheCanvas.height !== canvas.height) cacheCanvas.height = canvas.height
         cacheContext.globalCompositeOperation = 'copy'
         cacheContext.drawImage(canvas, 0, 0)
+        cachedInputs = inputs
         cachedLayers = rr.layers
         cachedLayout = layout
         cachedStates = rr.layers.map(layer => ({
@@ -298,6 +321,7 @@
         cachedLayers = null
         cachedLayout = null
         cachedStates = []
+        cachedInputs = null
     }
 
     function releaseCache() {

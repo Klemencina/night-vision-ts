@@ -1795,16 +1795,13 @@ test('reuses candle and indicator pixels only while the view is unchanged', asyn
         assert.equal(result.afterPan[key], 4)
         assert.equal(result.afterMoves[key], 5)
         assert.ok(result.afterData[key] > result.afterMoves[key])
+        assert.equal(result.draws[key], result.afterData[key] + 2)
     }
-    // Turning the flag on redraws both once. After that only the cursor-dependent
-    // overlay draws again, over the saved candles.
-    assert.equal(result.draws.Candles, result.afterData.Candles + 1)
-    assert.equal(result.draws.Spline, result.afterData.Spline + 2)
 })
 
-async function openCachePage(t, panes, deviceScaleFactor = 1) {
+async function openCachePage(t, panes, { deviceScaleFactor = 1, replaceSpline = false } = {}) {
     const page = await openChartPage(t, deviceScaleFactor)
-    await page.evaluate(async panes => {
+    await page.evaluate(async ({ panes, replaceSpline }) => {
         const { NightVision } = await import('night-vision-ts')
         const rows = window.sampleRows()
         const line = { type: 'segment', uuid: 'a', p1: [rows[25][0], 115], p2: [rows[55][0], 165] }
@@ -1830,21 +1827,22 @@ draw(ctx) {
 mousemove(event) {
     points.push([event.layerX, event.layerY])
 }`),
-                overlay('Blend', `draw(ctx) {
-    ctx.globalCompositeOperation = 'difference'
-    ctx.fillStyle = '#40a0ffaa'
-    ctx.fillRect(($core.cursor.x || 0) - 80, -50, 160, 2000)
-}`),
                 overlay('Fixed', `draw(ctx) {
     ctx.fillStyle = '#00ffff40'
     ctx.fillRect(100, 0, 200, $core.layout.height)
-}`, ', redrawOnCursor=false')
+}`, ', redrawOnCursor=false'),
+                ...(replaceSpline
+                    ? [overlay('Spline', `draw(ctx) {
+    ctx.fillStyle = '#ff00ff80'
+    ctx.fillRect(($core.cursor.x || 0) - 20, 0, 40, 300)
+}`, ', redrawOnCursor=false')]
+                    : [])
             ],
             data: {
                 panes: panes.map(overlays => ({
                     overlays: overlays.map(([type, zIndex]) => ({
                         type,
-                        data: type === 'Candles' ? rows : [],
+                        data: type === 'Candles' ? rows : type === 'Spline' ? rows.map(row => [row[0], row[4]]) : [],
                         settings: { zIndex },
                         ...(type === 'LineTool' && { dataExt: { lines: [{ ...line }] } })
                     }))
@@ -1879,7 +1877,7 @@ mousemove(event) {
             const fresh = window.gridPixels()
             return window.candleDraws === before + 1 && cached.every((url, i) => url === fresh[i])
         }
-    }, panes)
+    }, { panes, replaceSpline })
     // The pointer attaches after its lazy imports.
     const box = await page.locator('.nvjs-grid canvas').first().boundingBox()
     const move = async (x, y) => {
@@ -1893,37 +1891,112 @@ mousemove(event) {
     return { page, move }
 }
 
-for (const [name, panes] of [
-    ['LineTool', [[['Candles', 0], ['LineTool', 1000]]]],
-    ['custom overlays', [[['Candles', 0], ['Trail', 5], ['Fixed', 6], ['Blend', 7]]]],
-    ['several panes', [[['Candles', 0], ['Trail', 5]], [['Candles', 0], ['LineTool', 1]]]]
+const candlesAndLine = [['Candles', 0], ['Spline', 1], ['LineTool', 1000]]
+
+test('reuses candle pixels under LineTool', async t => {
+    const { page, move } = await openCachePage(t, [candlesAndLine, [['Candles', 0], ['LineTool', 1]]])
+    await move(100, 100)
+    const start = await page.evaluate(() => window.candleDraws)
+    const middle = await page.evaluate(() => {
+        const rows = window.chart.hub.mainOv.data
+        const { main, grids } = window.chart.layout
+        const scale = Object.values(grids[0].scales)[0]
+        return [
+            (main.time2x(rows[25][0]) + main.time2x(rows[55][0])) / 2,
+            140 * scale.A + scale.B
+        ]
+    })
+    const frames = new Set()
+    for (const [x, y] of [[180, 90], middle, [middle[0], middle[1] + 50], [420, 160], [300, 40]]) {
+        await move(x, y)
+        frames.add(await page.evaluate(() => window.gridPixels().join()))
+    }
+    assert.equal(frames.size, 5)
+    assert.equal(await page.evaluate(() => window.candleDraws), start)
+    assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+})
+
+for (const [name, overlays, options] of [
+    ['a custom overlay', [...candlesAndLine, ['Trail', 5]]],
+    ['a static custom overlay', [...candlesAndLine, ['Fixed', 5]]],
+    ['a custom overlay without LineTool', [['Candles', 0], ['Trail', 5]]],
+    ['a replaced bundled overlay', candlesAndLine, { replaceSpline: true }]
 ]) {
-    test(`reuses candle pixels under cursor-dependent layers: ${name}`, async t => {
-        const { page, move } = await openCachePage(t, panes)
+    test(`redraws the whole pane on cursor moves with ${name}`, async t => {
+        const { page, move } = await openCachePage(t, [overlays], options)
         await move(100, 100)
         const start = await page.evaluate(() => window.candleDraws)
-        const frames = new Set()
-        const middle = await page.evaluate(() => {
-            const rows = window.chart.hub.mainOv.data
-            const { main, grids } = window.chart.layout
-            const scale = Object.values(grids[0].scales)[0]
-            return [
-                (main.time2x(rows[25][0]) + main.time2x(rows[55][0])) / 2,
-                140 * scale.A + scale.B
-            ]
-        })
-        for (const [x, y] of [[180, 90], middle, [middle[0], middle[1] + 50], [420, 260], [300, 40]]) {
-            await move(x, y)
-            frames.add(await page.evaluate(() => window.gridPixels().join()))
-        }
-        assert.equal(frames.size, 5)
-        assert.equal(await page.evaluate(() => window.candleDraws), start)
+        for (let i = 1; i <= 4; i++) await move(100 + i * 40, 100)
+        assert.equal(await page.evaluate(() => window.candleDraws), start + 4)
         assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
     })
 }
 
+test('a cursor move under LineTool shows edits made without an update', async t => {
+    const { page, move } = await openCachePage(t, [candlesAndLine])
+    await move(200, 100)
+    await move(240, 120)
+    for (const edit of [
+        () => { window.chart.hub.mainOv.data[40][4] = 105 },
+        () => { window.chart.hub.mainOv.data[41] = [...window.chart.hub.mainOv.data[41]] },
+        () => { window.chart.hub.mainOv.props.colorBodyUp = '#ff00ff' },
+        () => { window.chart.hub.allOverlays().find(ov => ov.type === 'Spline').data[40][1] = 90 }
+    ]) {
+        const start = await page.evaluate(() => window.candleDraws)
+        await page.evaluate(edit)
+        await move(260, 130)
+        assert.equal(await page.evaluate(() => window.candleDraws), start + 1, String(edit))
+        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true, String(edit))
+        await move(240, 120)
+    }
+})
+
+test('saved pixels follow resizes and density changes and are freed with the chart', async t => {
+    const { page, move } = await openCachePage(t, [candlesAndLine, candlesAndLine])
+    await page.evaluate(() => {
+        window.saved = new Set()
+        const drawImage = CanvasRenderingContext2D.prototype.drawImage
+        CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+            if (!source.isConnected) window.saved.add(source)
+            return drawImage.call(this, source, ...args)
+        }
+        window.savedPixels = () =>
+            [...window.saved].reduce((sum, canvas) => sum + canvas.width * canvas.height, 0)
+    })
+    const check = async () => {
+        await move(200, 100)
+        await move(240, 110)
+        await move(280, 120)
+        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+        return page.evaluate(() => window.savedPixels())
+    }
+    const small = await check()
+    assert.ok(small > 0)
+    await page.evaluate(() => { window.chart.width = 760 })
+    await page.evaluate(() => window.frames2())
+    assert.ok((await check()) > small)
+    await page.evaluate(() => Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true }))
+    assert.ok((await check()) > small * 3)
+    // 760 x 440 at 6x is above the limit for the whole chart, though each pane is below it.
+    await page.evaluate(() => Object.defineProperty(window, 'devicePixelRatio', { value: 6, configurable: true }))
+    await move(200, 100)
+    await move(240, 110)
+    assert.equal(await page.evaluate(() => window.savedPixels()), 0)
+    await page.evaluate(() => Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true }))
+    const two = await check()
+    await page.evaluate(async () => {
+        window.chart.data.panes.pop()
+        window.chart.fullReset?.()
+        window.chart.update()
+        await window.frames2()
+    })
+    assert.ok((await page.evaluate(() => window.savedPixels())) < two)
+    await page.evaluate(() => window.chart.destroy())
+    assert.equal(await page.evaluate(() => window.savedPixels()), 0)
+})
+
 test('redraws everything after the browser drops the canvas contents', async t => {
-    const { page, move } = await openCachePage(t, [[['Candles', 0], ['LineTool', 1000]]], 2)
+    const { page, move } = await openCachePage(t, [candlesAndLine], { deviceScaleFactor: 2 })
     await move(200, 100)
     await move(240, 120)
     const result = await page.evaluate(async () => {

@@ -21,6 +21,7 @@ export default class Layer {
     display: boolean
     opacity: number | undefined
     redrawOnCursor = true
+    bundled = false // Made by a script of the library, not a custom one
 
     constructor(id: number, name: string, nvId: string) {
 
