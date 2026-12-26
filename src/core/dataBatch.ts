@@ -120,11 +120,7 @@ export default class DataBatch {
         if (next.type !== undefined || next.data !== undefined) {
             validateOverlayData(next.type ?? overlay.type, next.data ?? overlay.data ?? [])
         }
-        if (next.data !== undefined && overlay === this.main()) {
-            this.sourceChanged = true
-            this.prepended = 0
-        }
-        if (next.main && overlay !== this.main()) this.selectMain(overlay)
+        if (next.main) this.selectMain(overlay)
         Object.assign(overlay, next, {
             settings: { ...overlay.settings, ...next.settings }, props: { ...overlay.props, ...next.props }
         })

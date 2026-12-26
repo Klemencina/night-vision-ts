@@ -5,6 +5,7 @@ import type { OverlayUpdate } from './script_engine'
 
 interface Chart {
     ww: WebWork | null
+    config?: { CANDLES_FIRST?: boolean }
     range?: any
     update: (type?: string, opts?: any) => void
 }
@@ -22,7 +23,7 @@ interface PaneData {
 
 // Full uploads can invalidate old indicator rows. Incremental updates bypass
 // this hook and keep their rows for the worker to patch.
-export const onFullUpload = new WeakMap<SeClient, () => (() => void) | undefined>()
+export const onFullUpload = new WeakMap<SeClient, () => { replace: boolean; paint: () => void }>()
 
 class SeClient {
     chart: Chart
@@ -32,6 +33,7 @@ class SeClient {
     state: any
     // A failed replacement leaves no indicator history to patch on the next tick.
     private retryScripts = false
+    private replacement = 0
     private deferredUpload = false
     private uploadsInFlight = 0
 
@@ -46,7 +48,6 @@ class SeClient {
     setRefs(hub: any, scan: any): void {
         this.hub = hub
         this.scan = scan
-        hub.events?.on?.('se:series-failed', () => { this.retryScripts = true })
     }
 
     onEvent(e: any): void {
@@ -54,7 +55,8 @@ class SeClient {
             case 'overlay-data':
                 // Worker commands run in order. Results before the latest upload
                 // acknowledgement still belong to the previous history.
-                if (!this.uploadsInFlight) this.onOverlayData(e.data.data)
+                if (this.chart.config?.CANDLES_FIRST === true && this.uploadsInFlight && onFullUpload.has(this)) break
+                this.onOverlayData(e.data.data)
                 break
             case 'engine-state':
                 this.onEngineState(e.data.data)
@@ -101,7 +103,13 @@ class SeClient {
 
     async updateData(): Promise<void> {
         if (!this.hub?.mainOv?.data) return
-        if (this.retryScripts) return this.uploadAndExec()
+        const preview = this.chart.config?.CANDLES_FIRST === true
+        if (preview && this.retryScripts) {
+            // Retry a failed replacement once. A persistent failure must not
+            // turn every subsequent tick into another history upload.
+            this.retryScripts = false
+            return this.uploadAndExec()
+        }
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
         const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
@@ -111,13 +119,14 @@ class SeClient {
             this.chart.update('data', { changes })
             return
         }
+        const replacement = this.replacement
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
-        if (ohlcv !== this.hub.mainOv?.data) return
+        if (preview && replacement !== this.replacement) return
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             // A replacement clears the rows this reply continues. Its own run
             // already includes the candle.
-            if (!update || update.start > ov.data.length) continue
+            if (!update || (preview && onFullUpload.has(this) && update.start > ov.data.length)) continue
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
@@ -143,21 +152,37 @@ class SeClient {
 
     async uploadAndExec(): Promise<void> {
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
+        const enabled = this.chart.config?.CANDLES_FIRST === true
+        if (enabled) this.retryScripts = false
         if (!hasScripts && this.deferredUpload && !this.uploadsInFlight && this.state?.scripts === 0) {
             // An empty worker would send the same empty overlay list again.
-            this.retryScripts = false
             this.onOverlayData([])
             return
         }
-        const source = this.hub?.data
-        const prepare = hasScripts ? onFullUpload.get(this) : undefined
-        const paint = prepare?.()
-        await this.sendData(!hasScripts)
-        // Dispatch first so painting cannot hold up the worker.
-        const execution = this.execScripts()
-        if (paint && prepare === onFullUpload.get(this)) paint()
-        await execution
-        if (source === this.hub?.data) this.retryScripts = false
+        const prepare = enabled && hasScripts && onFullUpload.get(this)
+        if (!prepare) {
+            await this.sendData(!hasScripts)
+            await this.execScripts()
+            return
+        }
+        const { replace, paint } = prepare()
+        if (replace) this.replacement++
+        try {
+            await this.sendData(false)
+            // Dispatch first so painting cannot hold up the worker.
+            const execution = this.execScripts()
+            if (prepare === onFullUpload.get(this)) {
+                try {
+                    paint()
+                } catch {
+                    // A failed optional draw must not reject the pending calculation.
+                }
+            }
+            await execution
+        } catch (error) {
+            if (replace && prepare === onFullUpload.get(this)) this.retryScripts = true
+            throw error
+        }
     }
 
     replaceOverlays(data: any[]): void {

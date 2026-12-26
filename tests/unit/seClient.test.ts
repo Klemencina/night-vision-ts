@@ -53,12 +53,12 @@ describe('indicator history uploads', () => {
             commands.push(type)
             return {}
         })
-        const client = new SeClient('full-only', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
+        const client = new SeClient('full-only', { config: { CANDLES_FIRST: true }, ww: { onevent: vi.fn(), exec }, update: vi.fn() })
         const mainOv = { data: [[0, 1]] }
         client.setRefs({ mainOv, panes: () => [{ scripts: [{}] }], allOverlays: () => [mainOv] }, { tf: 60000 })
         onFullUpload.set(client, () => {
             commands.push('prepare')
-            return () => commands.push('paint')
+            return { replace: true, paint: () => { commands.push('paint'); throw new Error('draw') } }
         })
         await client.updateData()
         expect(commands).toEqual(['update-data'])
@@ -68,9 +68,10 @@ describe('indicator history uploads', () => {
 
     it('ignores a previous symbol response until the new upload is acknowledged', async () => {
         const exec = vi.fn().mockResolvedValue({})
-        const client = new SeClient('switch', { ww: { onevent: vi.fn(), exec }, update: vi.fn() })
+        const client = new SeClient('switch', { config: { CANDLES_FIRST: true }, ww: { onevent: vi.fn(), exec }, update: vi.fn() })
         client.setRefs({ mainOv: { data: [[0, 1]] }, panes: () => [{ scripts: [{}] }] }, { tf: 60000 })
         const apply = vi.spyOn(client, 'onOverlayData').mockImplementation(() => {})
+        onFullUpload.set(client, () => ({ replace: true, paint: vi.fn() }))
         const upload = client.uploadAndExec()
         const response = { data: { type: 'overlay-data', data: [] } }
         client.onEvent(response)
@@ -80,23 +81,31 @@ describe('indicator history uploads', () => {
         expect(apply).toHaveBeenCalledOnce()
     })
 
-    it('stops retrying a failed replacement once its indicators are removed', async () => {
-        const events = Events.instance('retry-removed')
-        const update = vi.fn()
-        const client = new SeClient('retry-removed', {
-            ww: { onevent: vi.fn(), exec: vi.fn().mockResolvedValue({}) }, update
+    it.each([false, true])('limits failed replacement retries, remove scripts=%s', async remove => {
+        const exec = vi.fn(async (type: string) => {
+            if (type === 'exec-all-scripts' && !removed) throw new Error('failed')
+            return {}
+        })
+        let removed = false
+        const client = new SeClient('retry', {
+            config: { CANDLES_FIRST: true }, ww: { onevent: vi.fn(), exec }, update: vi.fn()
         })
         const main = { data: [[0, 1], [60000, 2]] }
-        const pane = { scripts: [], overlays: [main] }
-        client.setRefs({ events, mainOv: main, panes: () => [pane], allOverlays: () => [main] }, { tf: 60000 })
-        await client.uploadAndExec()
-        client.onEngineState({ scripts: 0 })
-        events.emitSpec('se', 'series-failed')
-        await client.uploadAndExec()
-        update.mockClear()
+        const pane = { scripts: [{}], overlays: [main] }
+        client.setRefs({ mainOv: main, panes: () => [pane], allOverlays: () => [main] }, { tf: 60000 })
+        onFullUpload.set(client, () => ({ replace: true, paint: vi.fn() }))
+        await expect(client.uploadAndExec()).rejects.toThrow('failed')
+        onFullUpload.delete(client)
+        if (remove) {
+            removed = true
+            pane.scripts = []
+            await client.uploadAndExec()
+        } else {
+            await expect(client.updateData()).rejects.toThrow('failed')
+        }
+        exec.mockClear()
         await client.updateData()
-        expect(update.mock.calls[0][1].changes.get(main)).toBe(0)
-        Events.release('retry-removed')
+        expect(exec.mock.calls.map(call => call[0])).toEqual(remove ? [] : ['update-data'])
     })
 
     it('keeps candle updates local until an indicator needs the latest history', async () => {

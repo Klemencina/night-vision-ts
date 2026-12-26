@@ -111,7 +111,7 @@
 
     onDestroy(() => {
         disposed = true
-        onFullUpload.delete(hub.se)
+        if (props.config.CANDLES_FIRST) onFullUpload.delete(hub.se)
         if (updateRaf !== null) cancelAnimationFrame(updateRaf)
         updateRaf = null
         clearTimeout(cursorHideTimer)
@@ -366,7 +366,10 @@
     // TODO: update only panes with overlay changes.
     export async function fullUpdate(opt = {}) {
         if (disposed) return
-        const replace = opt.series === 'replace'
+        const series = props.config.CANDLES_FIRST === true && !hub.se.chart.scripts.length && opt.series
+        const replace = series === 'replace'
+        const previous = scan.main
+        const previousFrame = timeFrame
         const source = hub.data
         const previousMain = hub.mainOv
         let prevIbMode = scan.ibMode
@@ -383,9 +386,10 @@
         hub.init(hub.data)
         hub.detectMain()
         const reuse = previousMain && previousMain === hub.mainOv
-        // New overlay objects under unchanged pane IDs need a grid rebuild.
-        // Leave that to the final paint so a drag only loses its pointer once.
-        const preview = opt.series && hub.panes().some(pane => pane.scripts?.length) &&
+        // Polling clients often resend a copy with only the tail changed.
+        const refresh = replace && previousFrame === timeFrame && !ibc &&
+            previous[0]?.every((value, i) => value === scan.main[0]?.[i])
+        const preview = series && !refresh && hub.panes().some(pane => pane.scripts?.length) &&
             scan.main.length > 10000 &&
             scan.main.length > 10 * hub.mainOv.dataSubset.length &&
             (reuse || paneIds() !== renderedPaneIds)
@@ -401,33 +405,30 @@
                 hub.updateRange(range)
                 cleared = true
             }
-            if (!preview) return
-            return () => {
+            function paint() {
                 if (disposed || source !== hub.data) return
                 drawSeries()
                 painted = true
             }
+            return { replace, paint }
         }
-        if (opt.series) onFullUpload.set(hub.se, prepareSeries)
-        else onFullUpload.delete(hub.se)
+        if (preview) onFullUpload.set(hub.se, prepareSeries)
+        else if (props.config.CANDLES_FIRST) onFullUpload.delete(hub.se)
         if (preview && reuse) meta.calcOhlcMap()
         else resetMeta()
         try {
             await hub.loadScripts(true)
         } catch (error) {
             if (disposed) return
-            if (source !== hub.data) throw error
+            if (preview && source !== hub.data) throw error
             if (preview && reuse) resetMeta()
-            if (cleared) {
-                events.emitSpec('se', 'series-failed')
-                if (!painted) update({ immediate: true, refreshCursor: true }, false)
-            }
+            if (cleared && !painted) update({ immediate: true, refreshCursor: true }, false)
             events.emit('remake-grid')
             throw error
         } finally {
-            if (onFullUpload.get(hub.se) === prepareSeries) onFullUpload.delete(hub.se)
+            if (preview && onFullUpload.get(hub.se) === prepareSeries) onFullUpload.delete(hub.se)
         }
-        if (disposed || source !== hub.data) return
+        if (disposed || (preview && source !== hub.data)) return
         if (preview && reuse) resetMeta()
         scan.updatePanesHash()
         update({ immediate: true, refreshCursor: true })

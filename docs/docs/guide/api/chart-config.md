@@ -254,6 +254,17 @@ Legend button size, px
 CSS margin for legend buttons
 
 
+## config.CANDLES_FIRST
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Set `config: { CANDLES_FIRST: true }` to draw new candles while the worker recalculates built-in indicators. This can shorten the wait after a symbol or timeframe switch and when loading earlier history. The update promise still waits for the indicators.
+
+On a switch, generated indicator arrays and legend values can be briefly empty. The scale may shift when results arrive, and mounting new panes can emit an extra `$chart-update`. A history prepend keeps existing values aligned.
+
+The chart skips the extra draw for custom scripts, small histories, wide views and likely tail refreshes. It uses the first candle and timeframe to recognize a refresh. This is a heuristic. Leave this option off if your app polls by resending the full series. Use `updateCandle` for live ticks.
+
 ## config.CANDLE_TIME
 
 - **Type:** `boolean`

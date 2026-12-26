@@ -64,6 +64,8 @@ export interface Colors {
 }
 
 export interface ChartConfig {
+    /** Draw candles while large history changes recalculate built-in indicators. Default false. */
+    CANDLES_FIRST?: boolean
     DEFAULT_LEN?: number
     MINIMUM_LEN?: number
     TOOLBAR?: number
@@ -286,7 +288,8 @@ class NightVision {
         if (this._props.indexBased !== undefined) {
             this._data.indexBased = this._props.indexBased
         }
-        this.update('full', { series: 'replace' })
+        if (this.config?.CANDLES_FIRST === true) this.update('full', { series: 'replace' })
+        else this.update('full')
         this._defer(() => this._history?.check())
     }
 
@@ -545,7 +548,7 @@ class NightVision {
             this._assertActive()
             if (this._data !== original) throw new DOMException('Chart data changed during the batch', 'AbortError')
             const range = this._copyRange()
-            const updateOptions: FullUpdateOptions = { resetRange }
+            const updateOptions: SetSeriesOptions & { range?: [number, number] } = { resetRange }
             if (!resetRange && range && original.indexBased && draft.prepended) {
                 updateOptions.range = [range[0] + draft.prepended, range[1] + draft.prepended]
             }
@@ -553,8 +556,6 @@ class NightVision {
             this._data = draft.data
             this.hub.init(this._data)
             if (draft.full) {
-                if (draft.sourceChanged) updateOptions.series = 'replace'
-                else if (draft.prepended) updateOptions.series = 'prepend'
                 await chart.fullUpdate(updateOptions)
             } else {
                 this.scan.calcIndexOffsets()
@@ -580,7 +581,9 @@ class NightVision {
             this._invalidateHistory()
             const overlay = this._candleOverlay()
             overlay.data = data
-            await chart.fullUpdate({ resetRange, series: 'replace' })
+            const options: FullUpdateOptions = { resetRange }
+            if (this.config?.CANDLES_FIRST === true) options.series = 'replace'
+            await chart.fullUpdate(options)
             this._history?.check()
         })
     }
@@ -607,7 +610,8 @@ class NightVision {
             data.length = length + added
             for (let i = length - 1; i >= 0; i--) data[i + added] = data[i]
             for (let i = 0; i < added; i++) data[i] = rows[i]
-            const options: FullUpdateOptions = { resetRange: false, series: 'prepend' }
+            const options: FullUpdateOptions = { resetRange: false }
+            if (this.config?.CANDLES_FIRST === true) options.series = 'prepend'
             if (range && this._data.indexBased && length) {
                 options.range = [range[0] + added, range[1] + added]
             }
@@ -767,7 +771,7 @@ class NightVision {
                 next.main === undefined && Object.keys(next.settings || {})
                     .every(key => overlayPresentationSettings.has(key))
             if (presentationOnly) chart.refreshPresentation({ resetRange })
-            else await this._refreshData(chart, resetRange, next.data !== undefined ? overlay : undefined)
+            else await this._refreshData(chart, resetRange)
         })
     }
 
@@ -862,7 +866,7 @@ class NightVision {
         }
     }
 
-    private async _refreshData(chart: DataChart, resetRange: boolean, replaced?: Overlay): Promise<void> {
+    private async _refreshData(chart: DataChart, resetRange: boolean): Promise<void> {
         const panes = this._data.panes || []
         const authored = panes.flatMap(pane => pane.overlays || [])
             .filter(overlay => !overlay.prod)
@@ -874,9 +878,7 @@ class NightVision {
             // Derived overlays cannot keep a removed source series alive.
             for (const pane of panes) pane.overlays = []
         }
-        const options: FullUpdateOptions = { resetRange }
-        if (main && (main === replaced || main !== this.hub.mainOv)) options.series = 'replace'
-        await chart.fullUpdate(options)
+        await chart.fullUpdate({ resetRange })
         this._history?.check()
     }
 

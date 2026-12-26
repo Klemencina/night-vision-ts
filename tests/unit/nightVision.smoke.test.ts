@@ -355,8 +355,8 @@ describe('main candle API queue', () => {
             expect(source[0][4]).toBe(3)
             expect(source[2][4]).toBe(1)
             expect(controller.fullUpdate).toHaveBeenCalledWith(indexBased
-                ? { series: 'prepend', resetRange: false, range: [2, 120002] }
-                : { series: 'prepend', resetRange: false })
+                ? { resetRange: false, range: [2, 120002] }
+                : { resetRange: false })
             controller.fullUpdate.mockClear()
             expect(await chart.prependSeries(history.slice(1))).toBe(0)
             expect(await chart.prependSeries([])).toBe(0)
@@ -539,7 +539,7 @@ describe('main candle API queue', () => {
             ready()
             await pending
             expect(chart.hub.mainOv!.data![0]).toEqual([120000, 2, 4, 0, 3])
-            expect(controller.fullUpdate).toHaveBeenCalledWith({ series: 'replace', resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenCalledWith({ resetRange: false })
         } finally { chart.destroy() }
     })
 
@@ -609,7 +609,7 @@ describe('main candle API queue', () => {
             release()
             await pending
             expect(controller.fullUpdate).not.toHaveBeenCalled()
-            expect(current.fullUpdate).toHaveBeenCalledWith({ series: 'replace', resetRange: true })
+            expect(current.fullUpdate).toHaveBeenCalledWith({ resetRange: true })
             expect(chart.hub.mainOv!.data).toEqual([[120000, 1, 2, 0, 1]])
         } finally { release(); chart.destroy() }
     })
@@ -744,29 +744,6 @@ describe('pane and overlay API queue', () => {
         } finally { chart.destroy() }
     })
 
-    it('keeps prepended indicator rows when the current main overlay is reselected', async () => {
-        const { chart, controller } = createChart()
-        try {
-            await chart.batch(batch => {
-                batch.prependSeries([[-60000, 1, 2, 0, 1]])
-                batch.updateOverlay(0, 0, { main: true })
-            })
-            expect(controller.fullUpdate).toHaveBeenCalledWith({ series: 'prepend', resetRange: false })
-        } finally { chart.destroy() }
-    })
-
-    it('marks a batched main overlay replacement even when it follows a prepend', async () => {
-        const { chart, controller } = createChart()
-        chart.data.indexBased = true
-        try {
-            await chart.batch(batch => {
-                batch.prependSeries([[-60000, 1, 2, 0, 1]])
-                batch.updateOverlay(0, 0, { data: [[0, 5, 6, 4, 5], [60000, 5, 7, 4, 6]] })
-            })
-            expect(controller.fullUpdate).toHaveBeenCalledWith({ series: 'replace', resetRange: false })
-        } finally { chart.destroy() }
-    })
-
     it('accumulates prepended index shifts and drops them when the main series is removed', async () => {
         const { chart, controller } = createChart()
         chart.data.indexBased = true
@@ -775,13 +752,13 @@ describe('pane and overlay API queue', () => {
                 batch.prependSeries([[-60000, 1, 2, 0, 1]])
                 batch.prependSeries([[-120000, 1, 2, 0, 1]])
             })
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ series: 'prepend', resetRange: false, range: [2, 120002] })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false, range: [2, 120002] })
             await chart.batch(batch => {
                 batch.prependSeries([[-180000, 1, 2, 0, 1]])
                 batch.removePane(0)
                 batch.addPane({ overlays: [{ type: 'Candles', data: [[0, 1, 2, 0, 1]] }] })
             })
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ series: 'replace', resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
         } finally { chart.destroy() }
     })
 
@@ -848,7 +825,7 @@ describe('pane and overlay API queue', () => {
             expect(pane.uuid).toBe(paneId)
             expect(pane.overlays![0].uuid).toBe(overlayId)
             expect(pane.overlays![0].name).toBe('survives')
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ series: 'replace', resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
         } finally { ready(); chart.destroy() }
     })
 
@@ -870,7 +847,7 @@ describe('pane and overlay API queue', () => {
             expect(overlay.props).toMatchObject({ color: 'blue', lineWidth: 2 })
             expect(overlay.data).toEqual(data)
             expect(overlay.data).not.toBe(data)
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ series: 'replace', resetRange: true })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: true })
             await chart.removeOverlay(0, id)
             expect(chart.hub.mainOv!.type).toBe('Candles')
         } finally { chart.destroy() }
