@@ -497,6 +497,34 @@ for (const format of ['esm', 'umd']) {
                     await checkSma(page)
                 })
 
+                if (indexBased) await t.test('skips staggered history after a worker tick', async () => {
+                    const result = await page.evaluate(async () => {
+                        const chart = window.chart
+                        const rows = chart.hub.mainOv.data
+                        const id = await chart.addOverlay(0, {
+                            type: 'Spline', data: rows.slice(5).map(([t]) => [t + 30000, 100])
+                        })
+                        const range = [...chart.range]
+                        try {
+                            chart.range = [50, 79]
+                            const data = chart.hub.allOverlays().find(ov => ov.uuid === id).data
+                            let reads = 0
+                            const time = data[10][0]
+                            Object.defineProperty(data[10], 0, { get() { reads++; return time } })
+                            await chart.updateCandle([...rows.at(-1)])
+                            const tickReads = reads
+                            data[20][0] -= 30000
+                            chart.update('data')
+                            return { tickReads, offset: chart.hub.allOverlays().find(ov => ov.uuid === id).indexOffset }
+                        } finally {
+                            await chart.removeOverlay(0, id)
+                            chart.range = range
+                        }
+                    })
+                    assert.deepEqual(result, { tickReads: 0, offset: 5 })
+                    await checkSma(page)
+                })
+
                 await t.test('updates the current candle and indicator', async () => {
                     const pixels = await page.evaluate(() => window.chartPixels())
                     await page.evaluate(async () => {

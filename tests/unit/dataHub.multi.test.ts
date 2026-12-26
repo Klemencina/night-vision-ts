@@ -95,6 +95,67 @@ describe('DataHub multiple overlays and indicators', () => {
         DataHub.release(id)
     })
 
+    it('resumes staggered series and rechecks edits to the scanned prefix', () => {
+        const id = 'offset-tail'
+        const main = Array.from({ length: 1000 }, (_, i) => [2 * i, i])
+        const data = main.slice(5, -1).map(([t]) => [t + 1, 0])
+        let reads = 0
+        const timestamp = data[100][0]
+        Object.defineProperty(data[100], 0, { get: () => { reads++; return timestamp } })
+        const overlay: Overlay = { data }
+        const shared: Overlay = { data }
+        const hub = DataHub.instance(id)
+        hub.init({ indexBased: true, panes: [{
+            settings: {}, overlays: [{ main: true, data: main }, overlay, shared]
+        }] })
+        const scan = DataScanner.instance(id)
+        scan.init({ id })
+        scan.calcIndexOffsets()
+        expect(reads).toBeGreaterThan(0)
+        reads = 0
+        data[data.length - 1][1]++
+        scan.calcIndexOffsets(new Map([[overlay, data.length - 1]]))
+        expect(overlay.indexOffset).toBe(0)
+        data.push([1998, 1])
+        scan.calcIndexOffsets(new Map([[overlay, data.length - 2]]))
+        expect(shared.indexOffset).toBe(5)
+        expect(reads).toBe(0)
+
+        // Worker output can replace the suffix on the same array.
+        data.length = 500
+        data.push([1012, 1])
+        scan.calcIndexOffsets(new Map([[overlay, 500]]))
+        expect(shared.indexOffset).toBe(6)
+        data[10][0]--
+        scan.calcIndexOffsets()
+        expect(overlay.indexOffset).toBe(0)
+        DataScanner.release(id)
+        DataHub.release(id)
+    })
+
+    it('reconsiders a third matching offset when a duplicate arrives', () => {
+        const id = 'offset-duplicates'
+        const main = Array.from({ length: 21 }, (_, i) => [2 * i, i])
+        const data = [1, 6, 10, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 34, 36].map(t => [t, 1])
+        const overlay: Overlay = { data }
+        const hub = DataHub.instance(id)
+        hub.init({ indexBased: true, panes: [{
+            settings: {}, overlays: [{ main: true, data: main }, overlay]
+        }] })
+        const scan = DataScanner.instance(id)
+        scan.init({ id })
+        scan.calcIndexOffsets()
+        expect(overlay.indexOffset).toBe(0)
+        data.push([38, 1])
+        scan.calcIndexOffsets(new Map([[overlay, 15]]))
+        expect(overlay.indexOffset).toBe(4)
+        data.push([38, 2])
+        scan.calcIndexOffsets(new Map([[overlay, 16]]))
+        expect(overlay.indexOffset).toBe(0)
+        DataScanner.release(id)
+        DataHub.release(id)
+    })
+
     it('reads current main and overlay arrays before main-chart detection', () => {
         const id = 'offset-current-data'
         const main: Overlay = { main: true, data: [10, 20, 30, 40, 50].map(t => [t, t]) }

@@ -24,6 +24,18 @@ interface Overlay {
     indexOffset?: number
 }
 
+export function changedSources(changes?: ReadonlyMap<Overlay, number>): Map<any[], number> | undefined {
+    // Candles and volume can share one source array. A replacement row must
+    // reach every visible view of that array, including unlisted overlays.
+    if (!changes) return
+    const sources = new Map<any[], number>()
+    for (const [overlay, start] of changes) {
+        if (overlay.data) sources.set(overlay.data,
+            Math.min(start, sources.get(overlay.data) ?? start))
+    }
+    return sources
+}
+
 interface Script {
     type?: string
     name?: string
@@ -122,13 +134,7 @@ class DataHub {
     // Update data on 'range-changed'. Should apply
     // filters only (not updating the full structure)
     updateRange(range: [number, number], changes?: ReadonlyMap<Overlay, number>): void {
-        // Candles and volume can share one source array. A replacement row must
-        // reach every visible view of that array, including unlisted overlays.
-        const sources = changes && new Map<any[], number>()
-        for (const [overlay, start] of changes || []) {
-            if (overlay.data) sources!.set(overlay.data,
-                Math.min(start, sources!.get(overlay.data) ?? start))
-        }
+        const sources = changedSources(changes)
         for (var pane of this.data.panes || []) {
             for (var ov of pane.overlays || []) {
                 this.updateSubset(ov, range, sources)
