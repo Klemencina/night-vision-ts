@@ -160,16 +160,18 @@ class SeClient {
             return
         }
         const reuse = base && base.revision === this.ww.revision
+        const pending = reuse ? new Set(base.rows.keys()) : undefined
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
             if (!update) continue
-            // The edit base holds these same arrays, so it sees the live rows too.
+            // A hidden pane or a replaced array can leave cached rows behind.
+            if (reuse && base.rows.get(ov.uuid) === ov.data) pending?.delete(ov.uuid)
             ov.data.length = update.start
             for (const row of update.data) ov.data.push(row)
             changes.set(ov, update.start)
         }
-        if (reuse && this.ww.revision === base.revision + 1) {
+        if (reuse && pending?.size === 0 && this.ww.revision === base.revision + 1) {
             base.revision = this.ww.revision
             this.editBase = base
         }
