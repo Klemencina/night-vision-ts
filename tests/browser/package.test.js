@@ -678,9 +678,12 @@ for (const format of ['esm', 'umd']) {
                         unknownIndicator.panes[0].scripts[0].type = 'MissingIndicator'
                         const unknownOverlay = structuredClone(state)
                         unknownOverlay.panes[0].overlays[0].type = 'MissingOverlay'
+                        const partial = await chart.exportState({ includeData: true })
+                        const rows = partial.panes.flatMap(pane => pane.overlays).find(overlay => overlay.main).data
+                        rows.at(-1).length = 3
                         const outcomes = await Promise.allSettled([
                             chart.importState({ ...state, version: 2 }),
-                            chart.importState(unknownIndicator), chart.importState(unknownOverlay)
+                            chart.importState(unknownIndicator), chart.importState(unknownOverlay), chart.importState(partial)
                         ])
                         return { errors: outcomes.map(outcome => outcome.reason?.message), unchanged: chart.data === before }
                     })
@@ -688,6 +691,7 @@ for (const format of ['esm', 'umd']) {
                     assert.match(result.errors[0], /version/)
                     assert.match(result.errors[1], /Unknown indicator/)
                     assert.match(result.errors[2], /Unknown overlay/)
+                    assert.match(result.errors[3], /A candle must contain/)
                 })
 
                 await t.test('prepends history without moving visible candles and recalculates indicator warmup', async () => {

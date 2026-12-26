@@ -1,5 +1,5 @@
 import type { Overlay, Pane, Script } from './dataHub'
-import { copySeries, type Candle } from './candleData'
+import { validateCandle, type Candle } from './candleData'
 
 /** A UUID, or a zero-based position resolved when the queued operation runs. */
 export type DataTarget = string | number
@@ -54,6 +54,11 @@ function fields(value: unknown, allowed: string[], label: string): asserts value
 }
 
 export function copyOverlay(input: OverlayPatch, required = false): Overlay {
+    validateOverlay(input, required)
+    return structuredClone(input) as Overlay
+}
+
+export function validateOverlay(input: OverlayPatch, required: boolean): void {
     fields(input, ['type', 'name', 'main', 'data', 'settings', 'props'], 'overlay')
     if (required || 'type' in input) {
         if (typeof input.type !== 'string' || !input.type.trim()) {
@@ -77,7 +82,6 @@ export function copyOverlay(input: OverlayPatch, required = false): Overlay {
         }
     }
     if (input.data) validateOverlayData(input.type, input.data)
-    return structuredClone(input) as Overlay
 }
 
 export function copyOverlayPoint(row: OverlayRow): unknown[] {
@@ -103,8 +107,20 @@ export function copyIndicator(input: IndicatorPatch, required = false): Script {
     return structuredClone(input) as Script
 }
 
+export function isCandleOverlay(type: string | undefined): boolean {
+    return type === 'Candles' || type === 'CandlesPlus'
+}
+
 export function validateOverlayData(type: string | undefined, data: readonly unknown[]): void {
-    if (type === 'Candles' || type === 'CandlesPlus') copySeries(data as readonly Candle[])
+    if (!isCandleOverlay(type)) return
+    if (!Array.isArray(data)) throw new TypeError('Series must be an array of candles')
+    let previous = -Infinity
+    for (let i = 0; i < data.length; i++) {
+        const row = data[i] as Candle
+        validateCandle(row)
+        if (row[0] <= previous) throw new RangeError('Series timestamps must be strictly increasing')
+        previous = row[0]
+    }
 }
 
 export function copyPane(input: PaneInput, patch = false): Pane {

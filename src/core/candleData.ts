@@ -15,25 +15,38 @@ export interface SetSeriesOptions {
     resetRange?: boolean
 }
 
-export function copyCandle(row: Candle): number[] {
+function checkShape(row: Candle): void {
     if (!Array.isArray(row) || (row.length !== 5 && row.length !== 6)) {
         throw new TypeError('A candle must contain [timestamp, open, high, low, close, volume?]')
     }
+}
+
+export function copyCandle(row: Candle): number[] {
+    checkShape(row)
     const copy = row.length === 6
         ? [row[0], row[1], row[2], row[3], row[4], row[5]]
         : [row[0], row[1], row[2], row[3], row[4]]
-    for (let i = 0; i < copy.length; i++) {
-        if (!Number.isFinite(copy[i])) throw new TypeError('Candle values must be finite numbers')
+    checkValues(copy)
+    return copy
+}
+
+export function validateCandle(row: Candle): void {
+    checkShape(row)
+    checkValues(row)
+}
+
+function checkValues(row: readonly number[]): void {
+    for (let i = 0; i < row.length; i++) {
+        if (!Number.isFinite(row[i])) throw new TypeError('Candle values must be finite numbers')
     }
-    const high = copy[2]
-    const low = copy[3]
-    if (low > copy[1] || low > copy[4] || high < copy[1] || high < copy[4]) {
+    const high = row[2]
+    const low = row[3]
+    if (low > row[1] || low > row[4] || high < row[1] || high < row[4]) {
         throw new RangeError('Candle high and low must contain its open and close')
     }
-    if (copy.length === 6 && copy[5] < 0) {
+    if (row.length === 6 && row[5] < 0) {
         throw new RangeError('Candle volume cannot be negative')
     }
-    return copy
 }
 
 export function copySeries(rows: readonly Candle[]): number[][] {

@@ -1,6 +1,6 @@
 import type { Data, Overlay } from './dataHub'
 import type { ChartConfig, Colors } from '../interface'
-import { copyIndicator, copyOverlay, type IndicatorInput, type OverlayInput } from './paneData'
+import { copyIndicator, isCandleOverlay, validateOverlay, type IndicatorInput, type OverlayInput } from './paneData'
 
 export interface ChartStateOptions {
     /** Include authored overlay rows. Defaults to false. Indicator outputs are recalculated. */
@@ -52,8 +52,34 @@ function record(value: unknown, label: string): asserts value is Record<string, 
     }
 }
 
+// Only follow the schema through these fields and array elements.
+const seriesPath = ['panes', null, 'overlays', null, 'data']
+
+function copyRows(rows: unknown[], path: string, seen: WeakSet<object>): unknown[] {
+    const result = []
+    for (const row of rows) {
+        if (!Array.isArray(row) || seen.has(row) || !row[Symbol.iterator]) {
+            result.push(row === undefined ? null : jsonCopy(row, `${path}[${result.length}]`, seen))
+            continue
+        }
+        // Numeric rows need no per-cell paths. Track the row only when descending into a value.
+        const copy = []
+        for (const value of row) {
+            if (Number.isFinite(value)) copy.push(value)
+            else if (value === undefined) copy.push(null)
+            else {
+                seen.add(row)
+                copy.push(jsonCopy(value, `${path}[${result.length}][${copy.length}]`, seen))
+                seen.delete(row)
+            }
+        }
+        result.push(copy)
+    }
+    return result
+}
+
 /** Copy JSON values without silently losing functions, non-finite numbers, or cycles. */
-function jsonCopy(value: unknown, path = 'state', seen = new WeakSet<object>()): any {
+function jsonCopy(value: unknown, path: string, seen: WeakSet<object>, depth = -1): any {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
     if (typeof value === 'number' && Number.isFinite(value)) return value
     if (typeof value !== 'object' || !value) throw new TypeError(`${path} must contain JSON values`)
@@ -61,11 +87,16 @@ function jsonCopy(value: unknown, path = 'state', seen = new WeakSet<object>()):
     seen.add(value)
     try {
         if (Array.isArray(value)) {
-            return Array.from(value, (item, i) => item === undefined ? null : jsonCopy(item, `${path}[${i}]`, seen))
+            if (depth === seriesPath.length && value[Symbol.iterator]) return copyRows(value, path, seen)
+            const next = seriesPath[depth] === null ? depth + 1 : -1
+            return Array.from(value, (item, i) => item === undefined ? null : jsonCopy(item, `${path}[${i}]`, seen, next))
         }
         record(value, path)
         return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)
-            .map(([key, item]) => [key, jsonCopy(item, `${path}.${key}`, seen)]))
+            .map(([key, item]) => {
+                const next = seriesPath[depth] === key ? depth + 1 : -1
+                return [key, jsonCopy(item, `${path}.${key}`, seen, next)]
+            }))
     } finally { seen.delete(value) }
 }
 
@@ -78,7 +109,7 @@ function pair(value: unknown, label: string, descending = false): void {
 
 /** Validate a versioned state before touching a chart. Also snapshots caller-owned values. */
 export function copyChartState(input: unknown): ChartState {
-    const state = jsonCopy(input) as ChartState
+    const state = jsonCopy(input, 'state', new WeakSet(), 0) as ChartState
     record(state, 'Chart state')
     if (state.version !== 1) throw new RangeError('Unsupported chart state version')
     if (typeof state.indexBased !== 'boolean') throw new TypeError('State indexBased must be a boolean')
@@ -120,7 +151,7 @@ export function copyChartState(input: unknown): ChartState {
             identity(overlay.uuid)
             overlays.set(overlay.uuid, overlay)
             record(overlay.dataExt, 'State overlay dataExt')
-            copyOverlay(Object.fromEntries(Object.entries(overlay)
+            validateOverlay(Object.fromEntries(Object.entries(overlay)
                 .filter(([key]) => !['uuid', 'dataExt', 'dataSource'].includes(key))) as unknown as OverlayInput, true)
             if (overlay.dataSource !== undefined &&
                 (typeof overlay.dataSource !== 'string' || overlay.data !== undefined)) {
@@ -191,6 +222,18 @@ export function captureChartState(
     })
 }
 
+// Array indices precede other enumerable keys. Extra properties can contain
+// uncloneable values even when all candle columns are finite numbers.
+function hasExtraKeys(array: unknown[]): boolean {
+    const keys = Object.keys(array)
+    return keys.length !== array.length || (keys.length > 0 && keys.at(-1) !== String(array.length - 1))
+}
+
+function checkRetainedRows(type: string, rows: any[]): void {
+    // Live data bypasses jsonCopy. Keep the original clone check for arbitrary values.
+    if (!isCandleOverlay(type) || hasExtraKeys(rows) || rows.some(hasExtraKeys)) structuredClone(rows)
+}
+
 /** Omitted data retains matching series. The main overlay can reuse the destination's main series. */
 export function restoreChartData(state: ChartState, current: Data): Data {
     const overlays = (current.panes || []).flatMap(pane => pane.overlays || []).filter(overlay => !overlay.prod)
@@ -203,7 +246,11 @@ export function restoreChartData(state: ChartState, current: Data): Data {
         // State rows were copied during validation and can become chart-owned arrays.
         const rows = (overlay.dataSource !== undefined ? rowsFor(saved.get(overlay.dataSource)!) :
             overlay.data || (byId.get(overlay.uuid) || (overlay.main ? main : undefined))?.data || []) as any[]
-        copyOverlay({ type: overlay.type, data: rows }, true)
+        // A shared or retained series may have a different type from its new overlay.
+        if (!overlay.data) {
+            validateOverlay({ type: overlay.type, data: rows }, true)
+            if (overlay.dataSource === undefined) checkRetainedRows(overlay.type, rows)
+        }
         resolved.set(overlay.uuid, rows)
         return rows
     }
