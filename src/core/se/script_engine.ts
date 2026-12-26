@@ -6,7 +6,7 @@ import * as u from './script_utils'
 import symstd from './symstd'
 import TS from './script_ts'
 import { TimeSeries } from './script_std'
-import HistoryWindows from './historyWindows'
+import HistoryWindows, { canScanHistory, scanHistory } from './historyWindows'
 
 type ScriptDelta = Record<string, Record<string, unknown>>
 
@@ -177,13 +177,13 @@ class ScriptEngine {
         }
 
         try {
-            s.builtIn = script.builtIn === true
             s.code = {
                 init: script.code?.init || '',
                 update: script.code?.update || '',
                 post: script.code?.post || ''
             }
 
+            const fast = canScanHistory(s, Object.values(this.map))
             symstd.parse(s)
 
             for (var id in this.mods) {
@@ -217,6 +217,7 @@ class ScriptEngine {
                 this.mods[id].new_env?.(s.uuid, s)
             }
 
+            if (fast) scanHistory(s.env.std)
             s.env.build()
         } catch (err) {
             delete this.map[s.uuid]
@@ -388,10 +389,7 @@ class ScriptEngine {
             let ohlcv = this.data.ohlcv.data as number[][]
             let start = this.start(ohlcv)
             this.shared.event = 'step'
-            // Custom scripts can rewrite prices, built-in ones only read them
-            if (!Object.keys(this.mods).length && Object.values(this.map).every(x => x.builtIn)) {
-                this.history = new HistoryWindows(ohlcv, start)
-            }
+            this.history = new HistoryWindows(ohlcv, start)
 
             for (var i = start; i < ohlcv.length; i++) {
                 if (i % 5000 === 0) await Utils.pause(0)

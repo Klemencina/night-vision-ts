@@ -1340,10 +1340,6 @@ export default class ScriptStd {
      */
     sma(src: TimeSeries, len: number, _id: string): TimeSeries {
         let id = this._tsid(_id, `sma(${len})`)
-        if (len >= 32 && this.se.history && src === this.se.close) {
-            let mean = this.se.history.mean(this.se.iter, len)
-            if (mean !== undefined) return this.ts(mean, id, src.__tf__)
-        }
         let sum = 0
         for (var i = 0; i < len; i++) {
             sum = sum + src[i]
@@ -1372,10 +1368,6 @@ export default class ScriptStd {
 
         let id = this._tsid(_id, `stdev(${len})`)
         let avg = this.sma(src, len, id)
-        if (len >= 32 && this.se.history && src === this.se.close) {
-            let dev = this.se.history.dev(this.se.iter, len)
-            if (dev !== undefined) return this.ts(dev, id, src.__tf__)
-        }
         let sqd = 0
         for (var i = 0; i < len; i++) {
             let sum = sumf(src[i], -avg[0])

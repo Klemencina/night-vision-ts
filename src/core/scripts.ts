@@ -29,8 +29,11 @@ interface IScript {
         post?: string
     }
     propsMeta?: { name: string; type: string; def: any }[]
-    builtIn: boolean // Shipped with the library, not replaced by a custom script
 }
+
+// Indicators parsed from the sources above. Custom ones can replace them by name
+const shipped = new Set<string>(Object.values(Indicators).map(x => (x as any).default))
+const builtIns = new WeakSet<IScript>()
 
 class Scripts {
     ww: any
@@ -50,7 +53,7 @@ class Scripts {
         this.srcLib.push(...Object.values(Tools).map(x => (x as any).default))
         this.srcLib.push(...Object.values(Indicators).map(x => (x as any).default))
         this.srcLib.push(...srcs)
-        this.parse(this.srcLib.length - srcs.length)
+        this.parse()
 
         await this.ww.exec('upload-scripts', {
             prefabs: Object.keys(this.prefabs).reduce((a: any, k) => {
@@ -61,14 +64,15 @@ class Scripts {
                 }
                 return a
             }, {}),
-            iScripts: this.iScripts
+            iScripts: this.iScripts,
+            builtIns: Object.keys(this.iScripts).filter(k => builtIns.has(this.iScripts[k]))
         })
     }
 
-    parse(builtIn: number): void {
+    parse(): void {
         this.prefabs = {}
         this.iScripts = {}
-        for (const [i, s] of this.srcLib.entries()) {
+        for (var s of this.srcLib) {
             let parser = new Parser(s)
             for (var ov of parser.overlays) {
                 this.prefabs[ov.tagProps.name] = {
@@ -91,9 +95,9 @@ class Scripts {
                         update: ind.update,
                         post: ind.post
                     },
-                    propsMeta: ind.propsMeta,
-                    builtIn: i < builtIn
+                    propsMeta: ind.propsMeta
                 }
+                if (shipped.has(s)) builtIns.add(this.iScripts[ind.tagProps.name])
             }
         }
     }

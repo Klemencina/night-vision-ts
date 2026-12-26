@@ -1941,50 +1941,77 @@ test('the first indicator includes a tick sent during its history upload', async
     assert.deepEqual(averages, [105, 105])
 })
 
-test('long moving averages and Bollinger Bands stay exact through history and live candles', async t => {
+test('long averages take the fast scan in the packaged worker and equal the original loops', async t => {
     const page = await openChartPage(t)
-    const { rows, sma, bands } = await page.evaluate(async () => {
+    const created = page.waitForEvent('worker')
+    await page.evaluate(async () => {
         const { NightVision } = await import('night-vision-ts')
         const row = i => {
             const close = 100 + 5 * Math.sin(i / 90) + Math.sin(i * 3.2)
             return [1704067200000 + i * 60000, close, close + 1, close - 1, close, 1]
         }
-        const chart = new NightVision('chart', {
+        window.long = new NightVision('chart', {
             width: 900,
             height: 500,
+            scripts: [{ code: '// NavyJS ~ 0.2-lite\n[INDICATOR name=Idle, version=1.0.0]\n[UPDATE]\nlet x = 1' }],
             data: { panes: [{ overlays: [{ type: 'Candles', data: [] }], scripts: [
-                { type: 'SMA', uuid: 'long-sma', props: { length: 400 } },
+                { type: 'SMA', uuid: 'long-sma', props: { length: 21 } },
                 { type: 'BB', uuid: 'long-bb', props: { length: 400 } }
             ] }] }
         })
-        await chart.setSeries(Array.from({ length: 3000 }, (_, i) => row(i)))
-        for (let i = 3000; i < 3020; i++) {
-            const tick = row(i)
-            tick[2] += 500
-            tick[4] += 500
-            await chart.updateCandle(tick)
-            await chart.updateCandle(row(i))
-        }
-        const output = id => chart.hub.allOverlays().find(overlay => overlay.prod === id).data
-        const result = { rows: chart.hub.mainOv.data, sma: output('long-sma'), bands: output('long-bb') }
-        chart.destroy()
-        return result
+        await window.long.setSeries(Array.from({ length: 3000 }, (_, i) => row(i)))
     })
-    assert.equal(sma.length, 3020)
-    assert.equal(bands.length, 3020)
-    for (let i = 0; i < rows.length; i++) {
-        if (i < 399) {
-            assert.ok([sma[i][1], ...bands[i].slice(1)].every(Number.isNaN))
-            continue
+    // Results of the fast scan are kept in arrays of 4 values, nothing else allocates them
+    const worker = await created
+    await worker.evaluate(() => {
+        self.fastScans = 0
+        self.Float64Array = new Proxy(Float64Array, {
+            construct(target, args, newTarget) {
+                if (args[0] === 4) self.fastScans++
+                return Reflect.construct(target, args, newTarget)
+            }
+        })
+    })
+    const check = async () => {
+        const { rows, sma, bands } = await page.evaluate(async () => {
+            const chart = window.long
+            await chart.updateIndicator(0, 0, { props: { length: 401 } })
+            await chart.updateIndicator(0, 0, { props: { length: 400 } })
+            await chart.se.execScripts()
+            const row = [...chart.hub.mainOv.data.at(-1)]
+            await chart.updateCandle([row[0], row[1], row[2] + 9, row[3], row[4] + 9, 1])
+            await chart.updateCandle([row[0] + 60000, ...row.slice(1)])
+            const output = id => chart.hub.allOverlays().find(overlay => overlay.prod === id).data
+            return { rows: chart.hub.mainOv.data, sma: output('long-sma'), bands: output('long-bb') }
+        })
+        assert.equal(sma.length, rows.length)
+        assert.equal(bands.length, rows.length)
+        for (let i = 399; i < rows.length; i++) {
+            // The loops of sma() & stdev(), from the newest value to the oldest
+            let sum = 0
+            for (let k = 0; k < 400; k++) sum = sum + rows[i - k][4]
+            const mean = sum / 400
+            let sqd = 0
+            for (let k = 0; k < 400; k++) {
+                const x = rows[i - k][4] - mean
+                sqd += x * x
+            }
+            const dev = Math.sqrt(sqd / 400) * 2
+            assert.deepEqual([sma[i][1], ...bands[i].slice(1)], [mean, mean + dev, mean, mean - dev])
         }
-        const closes = rows.slice(i - 399, i + 1).map(row => row[4])
-        const mean = closes.reduce((sum, x) => sum + x, 0) / 400
-        const dev = Math.sqrt(closes.reduce((sum, x) => sum + (x - mean) ** 2, 0) / 400)
-        const expected = [mean, mean + 2 * dev, mean, mean - 2 * dev]
-        for (const [j, value] of [sma[i][1], ...bands[i].slice(1)].entries()) {
-            assert.ok(Math.abs(value - expected[j]) < 1e-10, `${value} at ${i}, expected ${expected[j]}`)
-        }
+        return worker.evaluate(() => {
+            const count = self.fastScans
+            self.fastScans = 0
+            return count
+        })
     }
+    assert.ok((await check()) > 0)
+    await page.evaluate(() => {
+        window.long.hub.panes()[0].scripts.push({ type: 'Idle', uuid: 'idle', props: {}, settings: {} })
+        return window.long.se.execScripts()
+    })
+    await worker.evaluate(() => { self.fastScans = 0 })
+    assert.equal(await check(), 0)
 })
 
 test('the worker combines rapid indicator edits during a history calculation', async t => {
