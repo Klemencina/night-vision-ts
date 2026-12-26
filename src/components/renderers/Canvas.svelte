@@ -167,10 +167,13 @@
         if (!prefix) releaseCache()
 
         let start = 0
+        let inputs = null
         if (prefix && cursorOnly && cacheMatches()) {
             restoreCache(prefix)
             start = prefix
         } else {
+            // Copy before drawing, so a value that changes in between is noticed.
+            if (cursorOnly && toolLayers.length) inputs = copyInputs(toolLayers, props)
             ctx.clearRect(0, 0, layout.width, layout.height)
         }
         let cacheable = true
@@ -179,7 +182,7 @@
             // Pans, zooms and ticks invalidate the bitmap on every frame.
             // Save it only when the cursor starts moving over a stable view.
             if (cursorOnly && prefix && i + 1 === prefix) {
-                if (cacheable) captureCache()
+                if (cacheable) captureCache(inputs)
             }
         }
         if (!cacheable) {
@@ -297,8 +300,7 @@
         ctx.drawImage(cacheCanvas, left, top, width, height, left, top, width, height)
     }
 
-    function captureCache() {
-        const inputs = toolLayers.length ? copyInputs(toolLayers, props) : null
+    function captureCache(inputs) {
         if (toolLayers.length && !inputs) {
             toolsRejected = true
             releaseCache()

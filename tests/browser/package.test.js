@@ -1842,7 +1842,7 @@ mousemove(event) {
                 panes: panes.map(overlays => ({
                     overlays: overlays.map(([type, zIndex]) => ({
                         type,
-                        data: type === 'Candles' ? rows : type === 'Spline' ? rows.map(row => [row[0], row[4]]) : [],
+                        data: type === 'Candles' ? rows : ['Spline', 'Area'].includes(type) ? rows.map(row => [row[0], row[4]]) : [],
                         settings: { zIndex },
                         ...(type === 'LineTool' && { dataExt: { lines: [{ ...line }] } })
                     }))
@@ -2003,6 +2003,45 @@ for (const [name, setup, edit] of [
         const before = await page.evaluate(() => window.gridPixels().join())
         await move(260, 130)
         assert.notEqual(await page.evaluate(() => window.gridPixels().join()), before)
+        assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
+        assert.deepEqual(errors, [])
+    })
+}
+
+for (const [name, type, relabel, edit] of [
+    ['Area relabelled as Spline', 'Area', () => {
+        const area = window.chart.hub.allOverlays()[1]
+        area.type = 'Spline'
+        area.props.back1 = '#00ff00'
+    }, () => { window.chart.hub.allOverlays()[1].props.back1 = '#ff0000' }],
+    ['Candles relabelled as Spline', 'Spline', () => {
+        const { mainOv } = window.chart.hub
+        mainOv.type = 'Spline'
+        Object.assign(mainOv.props, { dataIndex: 1, lineWidth: 1, color: '#ccff00' })
+    }, () => { window.chart.hub.mainOv.data[40][4] = 105 }],
+    ['a type that throws', 'Spline', () => {
+        Object.defineProperty(window.chart.hub.allOverlays()[1], 'type', {
+            get() { throw new Error('type') }
+        })
+    }, () => { window.chart.hub.allOverlays()[1].data[40][1] = 90 }],
+    ['a value that changes after it is read', 'Spline', () => {
+        // Values: first read, then every later one.
+        const values = [90, 150]
+        Object.defineProperty(window.chart.hub.allOverlays()[1].data[40], 1, {
+            get: () => (values.length > 1 ? values.shift() : values[0])
+        })
+    }, () => {}]
+]) {
+    test(`a cursor move under LineTool draws the same as a full redraw with ${name}`, async t => {
+        const { page, move } = await openCachePage(t, [[['Candles', 0], [type, 1], ['LineTool', 1000]]])
+        const errors = []
+        page.on('pageerror', error => errors.push(error.message))
+        await page.evaluate(() => window.chart.events.emitSpec('grid-0', 'update-grid'))
+        await page.evaluate(relabel)
+        await move(200, 100)
+        await move(240, 120)
+        await page.evaluate(edit)
+        await move(260, 130)
         assert.equal(await page.evaluate(() => window.matchesFreshDraw()), true)
         assert.deepEqual(errors, [])
     })

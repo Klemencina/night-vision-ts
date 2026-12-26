@@ -153,7 +153,7 @@
             l.ovSrc = ov
             l.ctxType = prefab.ctx
             l.redrawOnCursor = prefab.redrawOnCursor !== false
-            l.bundled = !!prefab.bundled
+            l.bundledType = prefab.bundled ? prefab.name : ''
             env.overlay = l.overlay // make a reference
             meta.exctractFrom(l.overlay)
             newLayers.push(l)

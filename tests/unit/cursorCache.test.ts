@@ -21,7 +21,7 @@ const PROPS: Record<string, any> = {
 function layer(type: string, options: Record<string, unknown> = {}, rows = 60, i1 = 20, i2 = 39): any {
     const data: any[] = Array.from({ length: rows }, (_, i) => [i, 10, 12, 8, 11, 100])
     return {
-        bundled: true,
+        bundledType: type,
         display: true,
         redrawOnCursor: false,
         ovSrc: { type },
@@ -63,8 +63,8 @@ describe('layersBelowTools', () => {
         expect(count(grid(), layer('Candles'))).toBe(0)
         expect(count(grid(), tool, layer('Candles'))).toBe(0)
         expect(count(grid(), layer('Candles', { display: false }), tool)).toBe(0)
-        expect(count(grid(), layer('Candles', { bundled: false }), tool)).toBe(0)
-        expect(count(grid(), layer('Candles'), tool, layer('Mine', { bundled: false }))).toBe(0)
+        expect(count(grid(), layer('Candles', { bundledType: '' }), tool)).toBe(0)
+        expect(count(grid(), layer('Candles'), tool, layer('Mine', { bundledType: '' }))).toBe(0)
         for (const type of ['Trades', 'AppleArea', 'Splines', 'Volume', 'Band']) {
             expect(count(grid(), layer(type), layer('Candles'), tool)).toBe(0)
         }

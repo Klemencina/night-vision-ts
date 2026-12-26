@@ -16,12 +16,11 @@ const MAX_VALUES = 1 << 18 // 2 MB
 
 type Visit = (value: unknown) => boolean
 
-const typeOf = (layer: Layer): string => (layer.ovSrc as any)?.type
-const isTool = (layer: Layer): boolean => ['LineTool', 'RangeTool'].includes(typeOf(layer))
+const isTool = (layer: Layer): boolean => ['LineTool', 'RangeTool'].includes(layer.bundledType)
 
 export function layersBelowTools(layers: Layer[]): Layer[] {
     const known = (layer: Layer): boolean =>
-        !layer.ovSrc || (layer.bundled && (isTool(layer) || typeOf(layer) in READS))
+        !layer.ovSrc || isTool(layer) || layer.bundledType in READS
     if (!layers.some(isTool) || !layers.every(known)) return []
     const end = layers.findIndex(layer => layer.redrawOnCursor !== false || isTool(layer))
     const below = layers.slice(0, end)
@@ -45,13 +44,13 @@ function visitInputs(layers: Layer[], props: any, visit: Visit): boolean {
     const color: Visit = value => FIXED_COLOR.test(value as string) && plain(value)
     try {
         const overlays = layers.filter(layer => layer.ovSrc).map(layer => {
-            const { $core, $props } = layer.env
-            const candles = typeOf(layer) === 'Candles'
+            const { env: { $core, $props }, bundledType } = layer
+            const candles = bundledType === 'Candles'
             const columns: number[] = candles ? [0, 1, 2, 3, 4, 5] : [0, $props.dataIndex]
             // The first bar looks for a gap before it, the average for its whole length.
             const back = candles ? Math.max(1, $props.avgVolumeSMA) : 0
             const start = Math.max(0, $core.view.i1 - back)
-            return { $core, $props, candles, columns, start, names: READS[typeOf(layer)] }
+            return { $core, $props, candles, columns, start, names: READS[bundledType] }
         })
         const size = overlays.reduce((sum, { $core, columns, start }) =>
             sum + ($core.view.i2 - start + 1) * columns.length, 0)
