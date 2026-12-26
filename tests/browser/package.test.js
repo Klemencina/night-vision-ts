@@ -561,7 +561,7 @@ for (const format of ['esm', 'umd']) {
                     await page.waitForFunction(() => window.hasCandlePixels())
                 })
 
-                await t.test('sends each changed candle once and preserves the visible range', async () => {
+                await t.test('returns only the changed indicator rows and preserves the visible range', async () => {
                     const result = await page.evaluate(async () => {
                         const chart = window.chart
                         const original = chart.hub.mainOv.data
@@ -569,9 +569,10 @@ for (const format of ['esm', 'umd']) {
                         const range = [...chart.range]
                         const exec = chart.ww.exec.bind(chart.ww)
                         const calls = []
-                        chart.ww.exec = (type, data) => {
-                            calls.push([type, data.ohlcv?.map(row => row[4])])
-                            return exec(type, data)
+                        chart.ww.exec = async (type, data) => {
+                            const result = await exec(type, data)
+                            calls.push([type, result?.[0]?.overlays[0].data.length])
+                            return result
                         }
                         try {
                             const time = original.at(-1)[0]
@@ -593,7 +594,7 @@ for (const format of ['esm', 'umd']) {
                             await chart.setSeries(original)
                         }
                     })
-                    assert.deepEqual(result.calls, [['update-data', [201, 202, 204, 205]], ['update-data', [206]]])
+                    assert.deepEqual(result.calls, [['update-data', 4], ['update-data', 2]])
                     assert.deepEqual(result.after, result.range)
                     assert.equal(result.previousLength, result.originalLength)
                     assert.deepEqual(result.actual, result.expected)
@@ -1935,7 +1936,8 @@ test('a candle batch matches a full calculation for the independent built-in ind
         // A new decimal place also changes autoPrec(), which is set during initialization.
         const revised = [...chart.hub.mainOv.data.at(-1)]
         revised[4] += 0.5
-        await chart.setSeries(chart.hub.mainOv.data)
+        await chart.se.uploadData()
+        await chart.se.execScripts()
         const full = structuredClone(output())
         await chart.batch(batch => batch.updateCandle(revised))
         const precision = window.indicator().settings.precision
@@ -1945,6 +1947,109 @@ test('a candle batch matches a full calculation for the independent built-in ind
     assert.deepEqual(result.calls, ['update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts'])
     assert.deepEqual(result.incremental, result.full)
     assert.equal(result.precision, 1)
+})
+
+test('live ticks, replacements and indicator edits share the latest output arrays', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const pane = chart.hub.panes()[0]
+        const data = rows => ({ panes: [{
+            uuid: pane.uuid,
+            overlays: [{ type: 'Candles', main: true, data: rows }],
+            scripts: [{ uuid: pane.scripts[0].uuid, type: 'SMA', props: { length: 5 } }]
+        }] })
+        const settle = async () => {
+            do {
+                await new Promise(resolve => setTimeout(resolve, 0))
+            } while (Object.keys(chart.ww.tasks).length)
+        }
+        const calls = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            calls.push(input.history && type === 'update-data' ? 'tail' : type)
+            return exec(type, input)
+        }
+        const rows = window.sampleRows(90)
+        await chart.updateCandle(rows[79])
+        await chart.batch(b => b.updateCandle(rows[80]))
+        await chart.updateCandle(rows[81])
+        await chart.updateCandle(rows[81])
+        await chart.batch(b => b.updateCandle(rows[82]))
+        const original = window.indicator()
+        const previous = original.data
+        const uuid = original.uuid
+        await chart.setSeries(rows.slice(0, 85))
+        const reused = original === window.indicator() && original.uuid !== uuid
+        await chart.updateCandle(rows[85])
+        chart.data = data(rows.slice(0, 87))
+        await settle()
+        const fresh = window.indicator() !== original
+        const unchanged = chart.data
+        chart.data = unchanged
+        await settle()
+        const copied = window.indicator().data
+        await chart.addIndicator(0, { type: 'EMA' })
+        const retained = copied === window.indicator().data
+        const correct = copied.at(-1)[1] === window.expectedSma()
+        await chart.removeIndicator(0, 1)
+        const current = chart.data
+        chart.hub.mainOv.data[4][4]++
+        chart.data = current
+        await settle()
+        const corrected = window.indicator().data[4][1]
+        // Consecutive assignments can overlap the verified update.
+        chart.data = data(rows.slice(0, 88))
+        chart.data = data(rows.slice(0, 89))
+        chart.data = data(rows)
+        await settle()
+        const final = [window.indicator().data.length, window.indicator().data.at(-1)[1], window.expectedSma()]
+        const replacement = data(rows)
+        delete replacement.panes[0].scripts[0].uuid
+        chart.data = replacement
+        await settle()
+        chart.destroy()
+        return { calls, reused, fresh, retained, correct, corrected, lengths: [previous.length, copied.length], final }
+    })
+    assert.deepEqual(result.calls.slice(0, 10), ['update-data', 'tail', 'update-data', 'update-data',
+        'tail', 'tail', 'update-data', 'tail', 'tail', 'edit-scripts'])
+    assert.deepEqual(result.calls.slice(10, 15), ['edit-scripts', 'tail', 'upload-data', 'exec-all-scripts', 'tail'])
+    assert.deepEqual(result.calls.slice(-2), ['upload-data', 'exec-all-scripts'])
+    assert.equal(result.corrected, (102 + 99 + 104 + 101 + 107) / 5)
+    assert.deepEqual(result.lengths, [83, 87])
+    assert.ok(result.reused && result.fresh && result.retained && result.correct)
+    assert.deepEqual(result.final, [90, result.final[2], result.final[2]])
+})
+
+test('failed and overlapping ticks force a full batch refresh', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const calls = await page.evaluate(async () => {
+        const chart = window.chart
+        const exec = chart.ww.exec.bind(chart.ww)
+        const calls = []
+        chart.ww.exec = (type, data) => {
+            calls.push(type)
+            if (calls.length === 1) return Promise.reject(new Error('failed tick'))
+            return exec(type, data)
+        }
+        const rows = window.sampleRows(84)
+        await chart.updateCandle(rows[80]).catch(() => {})
+        await chart.batch(b => b.updateCandle(rows[81]))
+        await Promise.all([chart.se.updateData(), chart.se.updateData()])
+        await chart.batch(b => b.updateCandle(rows[82]))
+        await chart.updateCandle(rows[82])
+        chart.hub.mainOv.data[4][5]++
+        await chart.batch(b => b.updateCandle(rows[83]))
+        chart.destroy()
+        return calls
+    })
+    const full = ['upload-data', 'exec-all-scripts']
+    assert.deepEqual(calls, ['update-data', ...full, 'update-data', 'update-data', ...full,
+        'update-data', 'update-data', ...full])
 })
 
 test('recalculates batches after historical edits, script changes or a stale worker', async t => {
@@ -1978,7 +2083,7 @@ test('recalculates batches after historical edits, script changes or a stale wor
         chart.destroy()
         return { calls, corrected, shorter, expected: [avg(0), avg(2)], last: output.at(-1), row: rows.at(-1) }
     })
-    assert.deepEqual(result.calls, ['upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts',
+    assert.deepEqual(result.calls, ['update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts',
         'update-data', 'upload-data', 'exec-all-scripts', 'update-data'])
     assert.deepEqual([result.corrected, result.shorter], result.expected)
     assert.deepEqual(result.last, [result.row[0], 1])
@@ -2312,3 +2417,218 @@ for (const density of [1.25, 2]) {
         assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
     })
 }
+
+test('indicator edits transfer only changed rows and keep other scripts live', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const first = chart.hub.panes()[0].scripts[0].uuid
+        const output = id => chart.hub.allOverlays().find(ov => ov.prod === id)
+        const original = output(first)
+        const rows = original.data
+        const uuid = original.uuid
+        const transfers = []
+        const receive = chart.ww.onmessage.bind(chart.ww)
+        chart.ww.onmessage = event => {
+            const { type, data } = event.data
+            if (type === 'overlay-data') {
+                transfers.push(data.flatMap(p => p.overlays).map(ov => ov.data !== null))
+            }
+            receive(event)
+        }
+        const second = await chart.addIndicator(0, { type: 'SMA', props: { length: 10 } })
+        const overlay = await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const last = chart.hub.mainOv.data.at(-1)
+        await Promise.all([
+            chart.updateIndicator(0, second, { props: { color: '#123456' } }),
+            chart.updateIndicator(0, second, { props: { length: 3 } }),
+            chart.updateCandle([last[0], 101, 135, 95, 120, 4000])
+        ])
+        const same = output(first).data === rows && output(first).uuid === uuid
+        const actual = [output(first).data.at(-1)[1], output(second).data.at(-1)[1]]
+        const expected = [5, 3].map(n =>
+            chart.hub.mainOv.data.slice(-n).reduce((sum, row) => sum + row[4], 0) / n)
+        const color = output(second).props.color
+        await chart.removeOverlay(0, overlay)
+        const kept = output(second).data
+        await chart.removeIndicator(0, first)
+        await chart.updateCandle([last[0] + 60000, 101, 135, 95, 121, 4000])
+        const live = kept === output(second).data && kept.length === 81 && !output(first)
+        await chart.removeIndicator(0, second)
+        await chart.updateCandle([last[0] + 120000, 101, 135, 95, 122, 4000])
+        const restored = await chart.addIndicator(0, { type: 'SMA', props: { length: 3 } })
+        const value = output(restored).data.at(-1)[1]
+        chart.destroy()
+        return { transfers, same, actual, expected, color, live, value }
+    })
+    assert.deepEqual(result.transfers, [
+        [false, true], [false, false], [false, true], [false, true],
+        [false, false], [false], [], [true]
+    ])
+    assert.equal(result.same, true)
+    assert.deepEqual(result.actual, result.expected)
+    assert.equal(result.color, '#123456')
+    assert.equal(result.live, true)
+    assert.equal(result.value, 121)
+})
+
+test('a custom script overriding a built-in always recalculates and recovers after failure', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            scripts: [{ code: `
+                // Navy ~ 0.2-lite
+                [INDICATOR name=SMA, version=1.0.0]
+                [UPDATE]
+                if ($props.fail) throw new Error('test failure')
+                Spline(close[0] * 2)
+            ` }],
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: window.sampleRows() }],
+                scripts: [{ type: 'SMA' }]
+            }] }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        const previous = chart.hub.allOverlays().find(ov => ov.prod).data
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const replaced = previous !== chart.hub.allOverlays().find(ov => ov.prod).data
+        const failure = await chart.updateIndicator(0, 0, { props: { fail: true } })
+            .catch(error => error.message)
+        await chart.updateIndicator(0, 0, { props: { fail: false } })
+        const value = chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)[1]
+        const expected = chart.hub.mainOv.data.at(-1)[4] * 2
+        chart.destroy()
+        return { replaced, failure, value, expected }
+    })
+    assert.equal(result.replaced, true)
+    assert.equal(result.failure, 'test failure')
+    assert.equal(result.value, result.expected)
+})
+
+test('destroy rejects an in-flight selective run and the next queued edit', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const outcome = await page.evaluate(async () => {
+        const chart = window.chart
+        const exec = chart.ww.exec.bind(chart.ww)
+        let command
+        chart.ww.exec = (type, data) => {
+            command = type
+            const sent = exec(type, data)
+            chart.destroy()
+            return sent
+        }
+        const edits = [6, 7].map(length =>
+            chart.updateIndicator(0, 0, { props: { length } }).catch(error => error.name))
+        const errors = await Promise.all(edits)
+        return { command, errors }
+    })
+    assert.deepEqual(outcome, { command: 'edit-scripts', errors: ['AbortError', 'AbortError'] })
+})
+
+test('a tick sent during a selective run reaches both the new and retained environments', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const rows = window.sampleRows(10000)
+        await chart.setSeries(rows)
+        const exec = chart.ww.exec.bind(chart.ww)
+        let tick
+        chart.ww.exec = (type, data) => {
+            const sent = exec(type, data)
+            if (type === 'edit-scripts') {
+                chart.hub.mainOv.data.at(-1)[4] += 10
+                tick = chart.se.updateData()
+            }
+            return sent
+        }
+        await chart.addIndicator(0, { type: 'SMA', props: { length: 3 } })
+        await tick
+        const actual = chart.hub.allOverlays().filter(ov => ov.prod).map(ov => ov.data.at(-1)[1])
+        const expected = [5, 3].map(n =>
+            chart.hub.mainOv.data.slice(-n).reduce((sum, row) => sum + row[4], 0) / n)
+        chart.destroy()
+        return { sent: !!tick, actual, expected }
+    })
+    assert.equal(result.sent, true)
+    assert.deepEqual(result.actual, result.expected)
+})
+
+test('post-tick edits match a full run through repeated revisions, gaps and precision changes', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = window.sampleRows(140)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data }],
+                scripts: ['SMA', 'EMA', 'VWMA', 'Stoch', 'SAR', 'Ichimoku'].map(type => ({ type }))
+            }] }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        const outputs = () => chart.hub.allOverlays().filter(o => o.prod)
+        const capture = () => outputs().map(o => [o.name, o.settings.precision, o.data])
+        const kept = outputs()[1].data
+        let time = data.at(-1)[0]
+        for (let i = 0; i < 50; i++) {
+            if (i % 5 === 0) time += i === 25 ? 900000 : 60000
+            await chart.updateCandle([time, 110, 150 + i, 80 - i, 99 + i, 4000 + i])
+            if (i === 17) await chart.updateIndicator(0, 0, { props: { length: 40 } })
+        }
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const same = kept === outputs()[1].data
+        const live = structuredClone(capture())
+        await chart.se.uploadData()
+        await chart.se.execScripts()
+        const full = structuredClone(capture())
+        await chart.updateCandle([time, 110, 200, 30, 147.125, 5000])
+        await chart.updateIndicator(0, 0, { props: { length: 8 } })
+        const precision = outputs()[1].settings.precision
+        chart.destroy()
+        return { same, live, full, precision }
+    })
+    assert.equal(result.same, true)
+    assert.deepEqual(result.live, result.full)
+    assert.equal(result.precision, 3)
+})
+
+test('the worker refuses stale revisions and changed history before reusing a script', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        // Bypass the client counter so only the worker knows its state changed.
+        chart.ww.worker.postMessage({
+            type: 'send-meta-info', id: 'outside', data: { tf: 300000, range: [...chart.range] }
+        })
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const rows = chart.hub.mainOv.data
+        rows[20][4]++
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const actual = window.indicator().data[20][1]
+        const expected = rows.slice(16, 21).reduce((sum, row) => sum + row[4], 0) / 5
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        chart.destroy()
+        return { commands, actual, expected }
+    })
+    const retry = ['edit-scripts', 'upload-data', 'exec-all-scripts']
+    assert.deepEqual(result.commands, [...retry, ...retry, 'edit-scripts'])
+    assert.equal(result.actual, result.expected)
+})

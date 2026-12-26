@@ -72,10 +72,15 @@ class WebWork {
         if (!this.worker) {
             throw new Error(`Worker is not running; cannot execute "${msg.type}"`)
         }
-        msg = { ...msg, revision: ++this.revision }
+        msg.revision = ++this.revision
+        if (msg.type === 'edit-scripts' || msg.type === 'update-data' && (msg.data as any)?.history) {
+            const { history } = msg.data as { history: { values: Float64Array } }
+            this.worker.postMessage(unwrapProxy(msg), [history.values.buffer])
+            return
+        }
         if (msg.type === 'upload-data' && !txKeys) {
-            const data = msg.data as { snapshot?: boolean, dss?: { ohlcv?: unknown } }
-            const packed = packRows(data?.dss?.ohlcv, data?.snapshot ? 1 : undefined)
+            const data = msg.data as { dss?: { ohlcv?: unknown } }
+            const packed = packRows(data?.dss?.ohlcv)
             if (packed) {
                 const upload = { ...data, dss: { ...data.dss, ohlcv: packed } }
                 this.worker.postMessage(unwrapProxy({ ...msg, data: upload }), [packed.values.buffer])

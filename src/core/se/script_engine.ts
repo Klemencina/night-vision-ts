@@ -122,6 +122,43 @@ class ScriptEngine {
         this.send_state()
     }
 
+    // Built-ins create their overlays on the first bar, in execution order.
+    // Keep the actual overlay objects captured by Pane.paneLib for live ticks.
+    async edit_scripts(panes: PaneStruct[], keep: string[]): Promise<void> {
+        const previous = this.map
+        const retained = new Set(keep)
+        const oldPanes: PaneStruct[] = (self as any).paneStruct
+        for (const pane of panes) {
+            const old = oldPanes.find(p => p.uuid === pane.uuid)
+            pane.overlays = old?.overlays?.filter((ov: any) => retained.has(ov.prod)) || []
+        }
+        ;(self as any).paneStruct = panes
+        this.map = this.struct_to_map(panes)
+        const run = Object.keys(this.map).filter(id => !retained.has(id))
+        if (run.length) this.init_state(run, true)
+        for (const id of Object.keys(this.map)) {
+            if (retained.has(id)) {
+                const env = previous[id].env
+                this.map[id] = previous[id]
+                env.pane.paneMap = env.pane.createMap()
+            } else {
+                this.add_script(this.map[id])
+            }
+        }
+        if (run.length) await this.run(run, false)
+        const order = new Map(Object.keys(this.map).map((id, i) => [id, i]))
+        for (const pane of panes) {
+            pane.overlays!.sort((a: any, b: any) => order.get(a.prod)! - order.get(b.prod)!)
+        }
+        const data = this.format_data()
+        for (const pane of data) {
+            pane.overlays = pane.overlays.map((ov: any) =>
+                retained.has(ov.prod) ? { ...ov, data: null } : ov)
+        }
+        this.send('overlay-data', data)
+        this.send_state()
+    }
+
     async exec_sel(delta: any): Promise<void> {
         if (!this.data.ohlcv) return
 
@@ -281,8 +318,24 @@ class ScriptEngine {
                 this.limit()
             }
 
-            this.send_update(e.data.id, starts)
-            this.send_state()
+            if (e.data.data?.history) {
+                // A full refresh gives generated overlays fresh IDs. Send the
+                // old ID too so the client can copy the unchanged prefix.
+                const panes = this.format_data()
+                for (const pane of panes) {
+                    pane.overlays = pane.overlays.map((ov: any) => {
+                        const previous = ov.uuid
+                        const start = starts[previous] ?? 0
+                        ov.uuid = Utils.uuid3()
+                        return { ...ov, previous, start, data: ov.data.slice(start) }
+                    })
+                }
+                this.send('overlay-update', panes, e.data.id)
+                this.recalc_size()
+            } else {
+                this.send_update(e.data.id, starts)
+                this.send_state()
+            }
         } catch (err) {
             this.send_state()
             throw err
@@ -366,7 +419,7 @@ class ScriptEngine {
         }
     }
 
-    async run(sel?: string[]): Promise<void> {
+    async run(sel?: string[], publish = true): Promise<void> {
         var t1 = Utils.now()
         sel = sel || Object.keys(this.map)
         this.running = true
@@ -419,7 +472,7 @@ class ScriptEngine {
             this.send_state()
         }
 
-        this.send('overlay-data', this.format_data())
+        if (publish) this.send('overlay-data', this.format_data())
     }
 
     step(data: number[], unshift = true): void {
