@@ -564,6 +564,24 @@ describe('main candle API queue', () => {
         } finally { chart.destroy() }
     })
 
+    it('stops deferring a failed burst and starts the next burst independently', async () => {
+        const { chart } = createChart()
+        const tick = () => chart.updateCandle([60000, 1, 2, 0, 1])
+        const update = vi.spyOn(chart.se, 'updateData')
+            .mockResolvedValue()
+            .mockResolvedValueOnce()
+            .mockRejectedValueOnce(new Error('worker failed'))
+        try {
+            const results = await Promise.allSettled([tick(), tick(), tick()])
+            expect(results.map(x => x.status)).toEqual(['fulfilled', 'rejected', 'fulfilled'])
+            const burst = update.mock.calls[0][0]
+            expect(burst).toEqual({ pending: 0, candlesOnly: false })
+            expect(update.mock.calls[2][0]).toBe(burst)
+            await tick()
+            expect(update.mock.calls[3][0]).toEqual({ pending: 0, candlesOnly: true })
+        } finally { chart.destroy() }
+    })
+
     it('does not poison the queue after rejecting an old timestamp', async () => {
         const { chart } = createChart()
         vi.spyOn(chart.se, 'updateData').mockResolvedValue()

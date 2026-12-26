@@ -70,6 +70,8 @@
     let renderedPaneIds = ''
     let layout = $state.raw(null)
 
+    let lastFlush = -Infinity
+    let candleBacklog = null
     let updateRaf = null
     let initialization = Promise.resolve()
     let disposed = false
@@ -259,6 +261,9 @@
     function update(opt = {}, emit = true) {
         if (disposed) return
         if (!opt || typeof opt !== 'object') opt = {}
+        // Every request in the frame must belong to the same candle burst.
+        if (updateRaf == null) candleBacklog = opt.candleBacklog
+        if (opt.immediate || candleBacklog !== opt.candleBacklog) candleBacklog = null
         let needsLayout = opt.layout !== false || opt.updateHash
         pendingUpdate.layout = pendingUpdate.layout || needsLayout
         pendingUpdate.emit = pendingUpdate.emit || emit
@@ -285,6 +290,15 @@
     function flushUpdate() {
         updateRaf = null
         if (disposed) return
+        const now = performance.now()
+        // Leave one tick in flight alone. Auto precision needs every layout sample.
+        if (candleBacklog?.candlesOnly && candleBacklog.pending > 1 &&
+            now - lastFlush < 120 && hub.allOverlays().every(ov => ov.settings?.precision !== undefined)) {
+            updateRaf = requestAnimationFrame(flushUpdate)
+            return
+        }
+        lastFlush = now
+        candleBacklog = null
         let { layout: needsLayout, emit, updateHash, content, refreshCursor } = pendingUpdate
         pendingUpdate = { layout: false, emit: false, updateHash: false, content: false, refreshCursor: null }
 

@@ -1715,6 +1715,101 @@ async function openChartPage(t, deviceScaleFactor = 1) {
     return page
 }
 
+test('defers only superseded candle frames while a worker reply is pending', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        // Step frames independently of the real worker and its message timing.
+        const frames = new Map()
+        let id = 0
+        window.requestAnimationFrame = callback => {
+            frames.set(++id, callback)
+            return id
+        }
+        window.cancelAnimationFrame = key => frames.delete(key)
+        const frame = async () => {
+            const callbacks = [...frames.values()]
+            frames.clear()
+            for (const callback of callbacks) callback(clock)
+            await Promise.resolve()
+        }
+        const last = chart.hub.mainOv.data.at(-1)
+        const tick = close => chart.updateCandle([last[0], 180, 210, 170, close, 1000])
+        const exec = chart.ww.exec.bind(chart.ww)
+        let clock = 1000
+        performance.now = () => clock
+        let draws = 0
+        let before = 0
+        chart.events.on('test:$chart-pre-update', () => before++)
+        chart.events.on('test:$chart-update', () => draws++)
+        const counts = {}
+        for (const mode of ['deadline', 'cursor', 'immediate', 'mixed', 'auto', 'invalid', 'error', 'failedTail', 'destroy']) {
+            chart.hub.mainOv.settings.precision = mode === 'auto' ? undefined : 2
+            chart.update('layout', { immediate: true })
+            draws = before = 0
+            let release, started
+            const gate = new Promise(resolve => { release = resolve })
+            const held = new Promise(resolve => { started = resolve })
+            let calls = 0
+            chart.ww.exec = async (...args) => {
+                if (args[0] === 'update-data' && ++calls === 2) {
+                    started()
+                    await gate
+                    if (mode === 'error' || mode === 'failedTail') throw new Error('failed reply')
+                }
+                return exec(...args)
+            }
+            const first = tick(181)
+            const rest = Promise.allSettled(mode === 'failedTail'
+                ? [tick(182), chart.updateCandle([0, 1, 2, 0, 1])]
+                : [tick(182), tick(183), tick(184)])
+            if (mode === 'mixed') void chart.exportState()
+            await first
+            await held
+            if (mode === 'invalid') await tick(NaN).catch(() => {})
+            clock += 119
+            await frame()
+            counts[mode] = [draws]
+            if (mode === 'deadline') clock++
+            if (mode === 'cursor') chart.update('layout', { cursorOnly: true, layout: false })
+            if (mode === 'immediate') {
+                chart.update('layout', { immediate: true })
+                counts[mode].push(draws)
+            }
+            if (mode === 'destroy') chart.destroy()
+            await frame()
+            counts[mode].push(draws)
+            release()
+            const settled = await rest
+            await frame()
+            counts[mode].push(draws, before, calls, settled.filter(x => x.status === 'rejected').length)
+            if (mode === 'deadline') {
+                const picture = window.chartPixels()
+                await tick(184)
+                await frame()
+                counts.same = picture === window.chartPixels() && draws === 3
+            }
+        }
+        return counts
+    })
+    // Draws at 119 ms, after the intervention and after drain, then pre-update
+    // hooks, worker calls and rejections. Immediate also records the synchronous draw.
+    assert.deepEqual(result, {
+        deadline: [0, 1, 2, 2, 4, 0],
+        same: true,
+        cursor: [0, 1, 2, 2, 4, 0],
+        immediate: [0, 1, 1, 2, 2, 4, 0],
+        mixed: [1, 1, 2, 2, 4, 0],
+        auto: [1, 1, 2, 2, 4, 0],
+        invalid: [1, 1, 2, 2, 4, 0],
+        error: [0, 0, 1, 1, 4, 1],
+        failedTail: [0, 0, 1, 1, 2, 2],
+        destroy: [0, 0, 0, 0, 2, 3]
+    })
+})
+
 test('reuses candle and indicator pixels only while the view is unchanged', async t => {
     const page = await openChartPage(t)
     await page.evaluate(() => window.createChart())

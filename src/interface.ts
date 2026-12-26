@@ -100,6 +100,7 @@ class NightVision {
     private _scriptsReady: Promise<unknown>
     private _resizeCleanup: (() => void) | null = null
     private _timers = new Set<ReturnType<typeof setTimeout>>()
+    private _backlog = { pending: 0, candlesOnly: true }
     private _dataQueue: Promise<void> = Promise.resolve()
     private _history: HistoryLoading | null = null
     private _historyRevision = 0
@@ -665,7 +666,13 @@ class NightVision {
     /** Replace the latest candle at the same timestamp, or append a newer candle. */
     async updateCandle(row: Candle): Promise<void> {
         this._assertActive()
-        const candle = copyCandle(row)
+        let candle: number[]
+        try {
+            candle = copyCandle(row)
+        } catch (error) {
+            if (this._backlog.pending) this._backlog.candlesOnly = false
+            throw error
+        }
         return this._queueData(async chart => {
             const overlay = this._candleOverlay()
             const data = overlay.data || (overlay.data = [])
@@ -679,8 +686,11 @@ class NightVision {
 
             // Rebuild the timeframe and worker state when starting an empty series.
             if (previousLength < 2) await chart.fullUpdate({ resetRange: !this.range?.length })
-            else await this.se.updateData()
-        })
+            else {
+                // Custom draw functions can retain state between frames.
+                await this.se.updateData(this._scripts.length ? undefined : this._backlog)
+            }
+        }, true)
     }
 
     /** Append a pane and return its stable UUID. */
@@ -914,7 +924,10 @@ class NightVision {
         }
     }
 
-    private _queueData<T>(operation: (chart: DataChart) => Promise<T>): Promise<T> {
+    private _queueData<T>(operation: (chart: DataChart) => Promise<T>, candle = false): Promise<T> {
+        const backlog = this._backlog
+        backlog.pending++
+        backlog.candlesOnly &&= candle
         const pending = this._dataQueue.then(async () => {
             const chart = await this._readyChart()
             const result = await operation(chart)
@@ -923,7 +936,13 @@ class NightVision {
             return result
         })
         // A rejected request must not prevent later valid updates.
-        this._dataQueue = pending.then(() => {}, () => {})
+        const finish = () => {
+            if (--backlog.pending === 0) this._backlog = { pending: 0, candlesOnly: true }
+        }
+        this._dataQueue = pending.then(finish, () => {
+            backlog.candlesOnly = false
+            finish()
+        })
         return pending
     }
 
