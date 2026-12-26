@@ -35,3 +35,42 @@ export function unpackRows({ width, values }: PackedRows): number[][] {
     }
     return rows
 }
+
+// Try the usual transfer first. Keep its hot loop and indicator output unchanged.
+export function packCandles(rows: unknown): PackedRows | null {
+    const packed = packRows(rows)
+    if (packed || !Array.isArray(rows) || rows.length < 1024) return packed
+    if (!Array.isArray(rows[0]) || rows[0].length < 5 || rows[0].length > 7) return null
+
+    // Reserve one length and up to seven numbers per candle. Store lengths
+    // explicitly because every numeric value, including NaN, is valid data.
+    const values = new Float64Array(rows.length * 8)
+    let offset = 0
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]
+        if (!Array.isArray(row)) return null
+        const length = row.length
+        if (length !== 5 && length !== 6 && length !== 7) return null
+        values[offset++] = length
+        for (let j = 0; j < length; j++) {
+            const value = row[j]
+            if (typeof value !== 'number') return null
+            values[offset++] = value
+        }
+    }
+    return { width: 0, values }
+}
+
+export function unpackCandles(packed: PackedRows): number[][] {
+    if (packed.width !== 0) return unpackRows(packed)
+    const { values } = packed
+    const rows = new Array<number[]>(values.length / 8)
+    let offset = 0
+    for (let i = 0; i < rows.length; i++) {
+        const length = values[offset++]
+        const row = new Array<number>(length)
+        for (let j = 0; j < length; j++) row[j] = values[offset++]
+        rows[i] = row
+    }
+    return rows
+}

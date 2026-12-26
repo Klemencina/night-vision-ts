@@ -4,7 +4,7 @@ import se, { mergeDeltas } from './script_engine'
 import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
-import { packRows, unpackRows } from './rowTransfer'
+import { packRows, unpackCandles } from './rowTransfer'
 
 // Storage of indicators & overlays
 ;(self as any).scriptLib = {}
@@ -82,7 +82,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             se.range = e.data.data.meta.range
             for (var id in e.data.data.dss) {
                 let data = e.data.data.dss[id]
-                if (id === 'ohlcv' && data?.values instanceof Float64Array) data = unpackRows(data)
+                if (id === 'ohlcv' && data?.values instanceof Float64Array) data = unpackCandles(data)
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()

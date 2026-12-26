@@ -2,7 +2,7 @@
 
 import Utils from '../../stuff/utils'
 import ScriptWorker from './worker?worker&inline'
-import { packRows, unpackRows } from './rowTransfer'
+import { packCandles, unpackRows } from './rowTransfer'
 
 // Deep clone to unwrap any Proxy objects (Svelte 5 $state)
 function unwrapProxy(obj: unknown): unknown {
@@ -71,7 +71,7 @@ class WebWork {
         }
         if (msg.type === 'upload-data' && !txKeys) {
             const data = msg.data as { dss?: { ohlcv?: unknown } }
-            const packed = packRows(data?.dss?.ohlcv)
+            const packed = packCandles(data?.dss?.ohlcv)
             if (packed) {
                 const upload = { ...data, dss: { ...data.dss, ohlcv: packed } }
                 this.worker.postMessage(unwrapProxy({ ...msg, data: upload }), [packed.values.buffer])
