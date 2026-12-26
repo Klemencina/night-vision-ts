@@ -67,7 +67,7 @@ export function validateSavedOverlay(input: OverlayInput): void {
     }
     validateOverlayFields(input, true)
     for (const row of input.data) validateCandle(row as Candle)
-    // Keep the clone check for the metadata after validating every candle.
+    // Deep metadata can exceed the structured clone depth limit even after JSON validation.
     structuredClone({ ...input, data: [] })
 }
 

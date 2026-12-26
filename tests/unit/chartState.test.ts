@@ -145,9 +145,9 @@ describe('chart state format', () => {
         const custom = Object.assign([3, 0, 0, 0, 0] as [number, ...unknown[]], {
             *[Symbol.iterator]() { yield 3; yield 'custom' }
         })
-        overlay.data = [shorter, longer, custom]
+        overlay.data = [shorter, longer, custom, [4, undefined], [5], [6, 0]]
         expect(copyChartState(state).panes[0].overlays[0].data).toEqual([
-            [1, 'sell'], [2, 'buy', 2, 3, 4, 5], [3, 'custom']
+            [1, 'sell'], [2, 'buy', 2, 3, 4, 5], [3, 'custom'], [4, null], [5], [6, 0]
         ])
         expect(read).toHaveBeenCalledOnce()
     })

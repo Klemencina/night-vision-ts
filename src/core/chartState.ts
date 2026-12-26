@@ -74,14 +74,16 @@ function copyRows(rows: unknown[], path: string, seen: WeakSet<object>): unknown
             const method = typeof iterator === 'function' ? () => Reflect.apply(iterator, row, []) : iterator
             return Array.from({ [Symbol.iterator]: method }, cell)
         }
-        // Allocate six slots for OHLCV without probing the source length. Only
-        // exhaustion yields undefined, since holes and undefined cells become null.
+        // Only exhaustion yields undefined. Holes and undefined cells become null.
         const values = iterator.call(row)
         const next = (j: number) => {
             const item = values.next()
             return item.done ? undefined : cell(item.value, j)
         }
-        const copy = [next(0), next(1), next(2), next(3), next(4), next(5)]
+        const time = next(0), value = next(1), third = next(2)
+        // Avoid retaining six slots per point for two-column overlays.
+        if (third === undefined && value !== undefined) return [time, value]
+        const copy = [time, value, third, next(3), next(4), next(5)]
         if (copy[5] === undefined) copy.length = copy.indexOf(undefined)
         else for (const value of values) copy.push(cell(value, copy.length))
         return copy
