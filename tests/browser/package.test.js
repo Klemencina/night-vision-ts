@@ -3034,3 +3034,103 @@ test('restored indicatorProps allow verified data assignments and colour changes
     assert.equal(result.assigned, result.expected)
     assert.equal(result.restored, result.expected)
 })
+
+test('indicator edits preserve lookback errors and refresh the worker dataset size', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 100) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }, { type: 'ATR' }]
+            }] }
+        })
+        await chart.exportState()
+        const exec = chart.ww.exec.bind(chart.ww)
+        const commands = []
+        chart.ww.exec = (type, data) => {
+            if (type !== 'update-data') commands.push(type)
+            return exec(type, data)
+        }
+        for (const row of rows.slice(100)) await chart.updateCandle(row)
+        const edit = length => chart.updateIndicator(0, 0, { props: { length } })
+        await edit(50)
+        const size = chart.se.state.data_size
+        const failure = await edit(12.5).catch(error => error.name)
+        await edit('9')
+        await edit('100')
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        await edit(10)
+        await edit(12)
+        chart.destroy()
+        return { commands, size, failure, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.failure, 'RangeError')
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'edit-scripts', ...Array(4).fill(['upload-data', 'exec-all-scripts']).flat(), 'edit-scripts'
+    ])
+})
+
+test('fractional multipliers stay selective while untyped Stoch periods require integers', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const bb = await chart.addIndicator(0, { type: 'BB' })
+        const stoch = await chart.addIndicator(0, { type: 'Stoch' })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        await chart.updateIndicator(0, bb, { props: { stddev: 1.75 } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: '9' } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: 9 } })
+        await chart.updateIndicator(0, bb, { props: { stddev: 2.5 } })
+        chart.destroy()
+        return commands
+    })
+    assert.deepEqual(result, [
+        'edit-scripts', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts', 'edit-scripts'
+    ])
+})
+
+test('a tail refresh publishes dataset size before resolving and respects shorter histories', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 120) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }]
+            }] }
+        })
+        await chart.updateIndicator(0, 0, { props: { length: 100 } })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            commands.push(type)
+            return exec(type, input)
+        }
+        await chart.setSeries(rows)
+        const size = chart.se.state.data_size
+        await chart.setSeries(rows.slice(0, 40))
+        await chart.setSeries(rows.slice(0, 130))
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        chart.destroy()
+        return { commands, size, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts'
+    ])
+})
