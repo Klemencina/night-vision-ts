@@ -20,6 +20,7 @@
     import subscribeCandleClock from '../stuff/candleClock'
     import math from '../stuff/math'
     import dpr from '../stuff/dprCanvas'
+    import whenAttached from '../stuff/whenAttached'
     import sb from '../core/primitives/sidebar'
     import MetaHub from '../core/metaHub'
 
@@ -35,6 +36,7 @@
     let events = Events.instance(chartId)
     let disposed = false
     let setupFrame = null
+    let waiting = null // Observer of a canvas outside the document
     let unsubscribeCountdown = null
 
     let S = $derived(side === 'right' ? 1 : 0)
@@ -64,6 +66,7 @@
 `)
     let scale = $state.raw(null)
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let mc = $state(null) // Mouse controller
@@ -86,6 +89,7 @@
     })
     onDestroy(() => {
         disposed = true
+        waiting?.disconnect()
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
         if (mc) mc.destroy()
@@ -94,31 +98,32 @@
     })
 
     function scheduleSetup() {
-        if (disposed || setupFrame !== null) return
+        if (disposed || waiting || setupFrame !== null) return
         setupFrame = requestAnimationFrame(() => {
             setupFrame = null
-            if (disposed) return
-            setup().catch(error => {
-                if (!disposed) console.warn('Sidebar setup failed:', error)
-            })
+            runSetup()
+        })
+    }
+
+    function runSetup() {
+        setup().catch(error => {
+            if (!disposed) console.warn('Sidebar setup failed:', error)
         })
     }
 
     async function setup() {
         if (disposed) return
         if (!layout.sbMax || !layout.height) return
-        let result = dpr.setup(canvasId, layout.sbMax[S], layout.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
-            return
-        }
-        ;[canvas, ctx] = result
+        waiting = whenAttached(element, () => {
+            waiting = null
+            runSetup()
+        })
+        if (waiting) return
+        ;[canvas, ctx] = dpr.setup(element, layout.sbMax[S], layout.height)
 
         scale = getCurrentScale()
         update()
         if (scale) await listeners()
-        if (disposed) return
     }
 
     // TODO: add mouse wheel/touchpad zoom
@@ -311,7 +316,8 @@
     }
 
     function resizeWatch() {
-        if (disposed || !canvas) return
+        if (disposed) return
+        if (!canvas) return scheduleSetup()
         if (dpr.resize(canvas, ctx, layout.sbMax[S], layout.height)) {
             update()
         }
@@ -434,7 +440,7 @@
     onmouseover={onMouseOver}
     onmouseleave={onMouseLeave}
 >
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
     {#if scales.length > 1 && showSwitch}
         <ScaleSelector {id} {props} {layout} {scales} {side} />
     {/if}

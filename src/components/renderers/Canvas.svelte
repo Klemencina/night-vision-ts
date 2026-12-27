@@ -7,6 +7,7 @@
     import { onMount, onDestroy, untrack } from 'svelte'
     import Events from '../../core/events'
     import dpr from '../../stuff/dprCanvas'
+    import whenAttached from '../../stuff/whenAttached'
     import { copyInputs, layersBelowTools, sameInputs } from '../../core/cursorCache'
 
     let { id, props = {}, rr = {}, layout: initialLayout = {} } = $props()
@@ -16,7 +17,9 @@
     let layout = $state.raw(untrack(() => initialLayout))
     let disposed = false
     let setupFrame = null
+    let waiting = null // Observer of a canvas outside the document
     let attachFrame = null
+    let skipped = false // No size or not attached at the first setup
     // Limit the extra bitmap to 32 MiB of RGBA pixels per renderer.
     const maxCachePixels = 8 * 1024 * 1024
     let cacheCanvas = null
@@ -62,6 +65,7 @@
         }
     })
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let input = $state(null) // Input attacher to the renderer
@@ -73,6 +77,7 @@
 
     onDestroy(() => {
         disposed = true
+        waiting?.disconnect()
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
         document.removeEventListener('visibilitychange', invalidateCache)
@@ -81,7 +86,7 @@
     })
 
     function scheduleSetup() {
-        if (disposed || setupFrame !== null) return
+        if (disposed || waiting || setupFrame !== null) return
         setupFrame = requestAnimationFrame(() => {
             setupFrame = null
             if (!disposed) setup()
@@ -101,7 +106,8 @@
             if (attachFrame !== null) return
             attachFrame = requestAnimationFrame(() => {
                 attachFrame = null
-                if (!disposed && input === $input) attach($input)
+                // An empty grid has no canvas yet, setup() attaches the input later
+                if (!disposed && canvas && input === $input) attach($input)
             })
             return
         }
@@ -137,16 +143,28 @@
 
     function setup() {
         if (disposed) return
-        if (!layout.width || !layout.height) return
-        let result = dpr.setup(canvasId, layout.width, layout.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
+        if (!layout.width || !layout.height) {
+            skipped = true
             return
         }
-        ;[canvas, ctx] = result
+        waiting = whenAttached(element, () => {
+            waiting = null
+            setup()
+        })
+        if (waiting) {
+            skipped = true
+            return
+        }
+        ;[canvas, ctx] = dpr.setup(element, layout.width, layout.height)
         canvas.addEventListener('contextrestored', invalidateCache)
-        //update()
+        // Updates and input that came before the canvas was ready
+        if (skipped) {
+            update()
+            // Sidebars show the values tracked by the grid layers
+            events.emitSpec(`sb-${id}-left`, 'update-sb', layout)
+            events.emitSpec(`sb-${id}-right`, 'update-sb', layout)
+        }
+        if (input && attachFrame === null) attach(input)
     }
 
     function updateCursor($layout = layout) {
@@ -367,7 +385,8 @@
 
     // TODO: potential performance improvement
     function resizeWatch() {
-        if (disposed || !canvas) return
+        if (disposed) return
+        if (!canvas) return scheduleSetup()
         if (dpr.resize(canvas, ctx, layout.width, layout.height)) {
             update()
         }
@@ -375,7 +394,7 @@
 </script>
 
 <div id={rrId} style={rrStyle} class="nvjs-canvas-rendrer">
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
 </div>
 
 <style>

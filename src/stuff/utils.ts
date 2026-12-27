@@ -303,9 +303,12 @@ export default {
         if (m.width === 0) {
             const doc = document
             const id = 'nvjs-measure-text'
-            let el = doc.getElementById(id)
+            // The chart can be in a shadow root or another document
+            const root = ctx.canvas?.getRootNode?.()
+            const scope = root && 'getElementById' in root ? (root as Document | ShadowRoot) : doc
+            let el = scope.getElementById(id)
             if (!el) {
-                let base = doc.getElementById(nvId)
+                let base = scope.getElementById(nvId)
                 if (!base) return m
                 el = doc.createElement('div')
                 el.id = id
