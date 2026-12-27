@@ -74,8 +74,10 @@ function complete(e: WorkerMessage, type: string): void {
 let editRevision: number | undefined
 
 // Scripts whose rows match a full run. Only edits and live ticks keep them.
-// Custom sources could alter shared code, so they rule this out for good.
 let settled = new Set<string>()
+
+// Custom indicators can alter shared code. Custom overlays can write to generated
+// rows, even while they are being removed. Both rule out any reuse for good.
 let customLoaded = false
 
 // Shared price buffers keep their size between edits. After an unusual length
@@ -127,7 +129,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            const editable = (self as any).scriptLib.builtinsOnly &&
+            const editable = !customLoaded &&
                 !Object.keys(se.mods).length && Object.keys(se.data).length === 1
             se.send('data-uploaded', { editable }, e.data.id)
             break
