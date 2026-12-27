@@ -187,6 +187,7 @@ describe('selective indicator edits', () => {
             revision: 0, onevent: vi.fn(),
             exec: vi.fn(async (type: string, data: any) => {
                 ww.revision++
+                if (type === 'update-data' && data.history) return null
                 if (type === 'upload-data' || type === 'update-data') {
                     rows = structuredClone(main.data)
                     return { editable: true }
@@ -200,6 +201,29 @@ describe('selective indicator edits', () => {
         client.setRefs({ mainOv: main, panes: () => panes, allOverlays: () => [] }, { tf: 60 })
         return { client, ww, panes, main, scripts }
     }
+
+    it.each(['pane ID', 'index mode', 'overlay type', 'first candle'])(
+        'does not reuse a mismatched %s after an upload',
+        async field => {
+            const { client, ww, panes, main } = setup()
+            client.hub.mainOv.type = 'Candles'
+            client.hub.indexBased = false
+            const pending = client.uploadAndExec()
+            if (field === 'pane ID') panes[1].uuid = 'replacement'
+            if (field === 'index mode') client.hub.indexBased = true
+            if (field === 'overlay type') client.hub.mainOv.type = 'CandlesPlus'
+            if (field === 'first candle') main.data[0][1]++
+            await pending
+
+            // Restore the original layout but keep any candle correction.
+            panes[1].uuid = 'second'
+            client.hub.indexBased = false
+            client.hub.mainOv.type = 'Candles'
+            ww.exec.mockClear()
+            await client.uploadAndExec()
+            expect(ww.exec.mock.calls.map(([type]) => type)).toEqual(['upload-data', 'exec-all-scripts'])
+        }
+    )
 
     it('allows only one level of plain saved indicator options with lossless JSON values', async () => {
         const { client, ww, scripts } = setup()
@@ -270,6 +294,23 @@ describe('selective indicator edits', () => {
         await expect(client.updateData()).rejects.toThrow('tick failed')
         await client.uploadAndExec(true)
         expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+    })
+
+    it('discards the refresh base before dispatching a live tick', async () => {
+        const { client, ww } = setup()
+        client.hub.mainOv.type = 'Candles'
+        await client.uploadAndExec()
+        // Hold the tick before the transport advances its revision.
+        let release!: () => void
+        ww.exec.mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({})
+        }))
+        const tick = client.updateData()
+        ww.exec.mockClear()
+        await client.uploadAndExec()
+        release()
+        await tick
+        expect(ww.exec.mock.calls.map(([type]) => type)).toEqual(['upload-data', 'exec-all-scripts'])
     })
 
     it('requires a new upload after failure, intervening commands or ambiguous scripts', async () => {

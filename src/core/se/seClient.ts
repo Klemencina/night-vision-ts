@@ -84,6 +84,8 @@ interface EditBase {
     main: string
     tf: number
     precision: number
+    layout: string
+    first: number[]
     keys: Map<string, string>
     rows: Map<string, number[][]>
 }
@@ -222,6 +224,17 @@ class SeClient {
         }
     }
 
+    private outputsMatch(base: EditBase): boolean {
+        // Fresh chart.data objects often omit generated overlays. If any
+        // remain, every one must still own the array updated by live ticks.
+        const pending = new Set(base.rows.keys())
+        for (const ov of this.hub.allOverlays()) {
+            if (!ov.prod) continue
+            if (!pending.delete(ov.uuid) || base.rows.get(ov.uuid) !== ov.data) return false
+        }
+        return pending.size === 0 || pending.size === base.rows.size
+    }
+
     async uploadAndExec(edit = false): Promise<void> {
         const base = this.editBase
         this.editBase = undefined
@@ -238,14 +251,31 @@ class SeClient {
         let keys = hasScripts && main?.uuid && main.data?.length >= 2
             ? scriptKeys(this.hub.panes(), this.chart.scriptHub, main.data.length) : undefined
         const precision = keys ? candlePrecision(main.data) : 0
-        const history = edit && ww && keys && base && base.revision === revision &&
-            base.main === main.uuid && base.tf === tf && base.precision === precision &&
-            packRows(main.data, 1)
-        if (history && base && keys && ww) {
-            const keep: string[] = []
+        // A new chart.data object can omit all generated overlays. Reattach
+        // their results only to the same producers, panes and drawing order.
+        const readLayout = (scripts: Map<string, string>) => JSON.stringify([
+            this.hub.indexBased, this.hub.mainOv?.type, this.hub.panes().map((pane: Pane) => pane.uuid), [...scripts.keys()]
+        ])
+        const layout = keys && readLayout(keys)
+        const first = keys && Array.isArray(main.data[0]) ? main.data[0].slice(0, 6) : []
+        const keep: string[] = []
+        if (keys && base) {
             for (const [id, key] of keys) {
                 if (base.keys.get(id) === key) keep.push(id)
             }
+        }
+        // Skip packing on an obvious symbol switch. The worker still checks
+        // the entire prefix by value before changing any script state.
+        const sameSeries = !edit && base && keys && base.layout === layout && keep.length === keys.size &&
+            (main.type === 'Candles' || main.type === 'CandlesPlus') &&
+            base.first.every((v, i) => Object.is(v, first[i])) && this.outputsMatch(base)
+        const history = ww && keys && base && base.revision === revision &&
+            base.tf === tf && base.precision === precision && (edit ? base.main === main.uuid : sameSeries) &&
+            packRows(main.data, 1)
+        if (history && base && !edit && ww) {
+            const result = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
+            if (!result?.applied) return this.uploadAndExec()
+        } else if (history && base && keys && ww) {
             this.retainedRows = base.rows
             try {
                 const result = await ww.exec('edit-scripts', {
@@ -259,18 +289,20 @@ class SeClient {
             }
         } else {
             const editable = await this.sendData(!hasScripts)
-            // Definitions can change while the upload is pending.
+            // The worker receives candles before it receives the script list.
+            // Never pair a pre-upload layout with a different execution order.
             keys = editable && keys ? scriptKeys(this.hub.panes(), this.chart.scriptHub, main.data.length) : undefined
+            if (keys && readLayout(keys) !== layout) keys = undefined
             await this.execScripts()
         }
         // Every command advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.
-        if (keys && revision !== undefined && ww?.revision === revision + (history ? 1 : 2)) {
+        if (keys && layout && revision !== undefined && ww?.revision === revision + (history ? 1 : 2)) {
             const rows = new Map<string, number[][]>()
             for (const ov of this.hub.allOverlays()) {
                 if (ov.prod) rows.set(ov.uuid, ov.data)
             }
-            this.editBase = { revision: ww.revision, main: main.uuid, tf, precision, keys, rows }
+            this.editBase = { revision: ww.revision, main: main.uuid, tf, precision, keys, rows, layout, first }
         }
     }
 

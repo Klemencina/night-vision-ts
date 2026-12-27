@@ -322,8 +322,20 @@ class ScriptEngine {
                 this.limit()
             }
 
-            this.send_update(e.data.id, starts)
-            this.send_state()
+            if (e.data.data?.history) {
+                // Refreshes replace generated IDs and rows, including any
+                // values edited by callers since the last calculation.
+                const panes = this.format_data()
+                for (const pane of panes) {
+                    for (const ov of pane.overlays) ov.uuid = Utils.uuid3()
+                }
+                this.send('overlay-data', panes)
+                this.recalc_size()
+                this.send('overlay-update', { applied: true }, e.data.id)
+            } else {
+                this.send_update(e.data.id, starts)
+                this.send_state()
+            }
         } catch (err) {
             this.send_state()
             throw err

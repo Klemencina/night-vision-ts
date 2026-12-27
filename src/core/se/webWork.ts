@@ -73,7 +73,7 @@ class WebWork {
             throw new Error(`Worker is not running; cannot execute "${msg.type}"`)
         }
         msg.revision = ++this.revision
-        if (msg.type === 'edit-scripts') {
+        if (msg.type === 'edit-scripts' || msg.type === 'update-data' && (msg.data as any)?.history) {
             const { history } = msg.data as { history: { values: Float64Array } }
             this.worker.postMessage(unwrapProxy(msg), [history.values.buffer])
             return

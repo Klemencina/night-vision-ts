@@ -5,7 +5,7 @@ import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
 import { setBuiltIns } from './shippedScripts'
-import { matchesRows, packRows, unpackRows } from './rowTransfer'
+import { changedTail, matchesRows, packRows, unpackRows } from './rowTransfer'
 
 // Storage of indicators & overlays
 ;(self as any).scriptLib = {}
@@ -105,15 +105,36 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             se.send('data-uploaded', { editable }, e.data.id)
             break
         }
+        case 'update-data':
         case 'edit-scripts': {
+            if (!e.data.data.history) {
+                DatasetWW.update_all(se, e.data.data)
+                if (e.data.data.ohlcv) {
+                    se.update(e.data.data.ohlcv, e)
+                    if (current) editRevision = e.data.revision
+                } else {
+                    complete(e, 'update-data-done')
+                }
+                break
+            }
             const { panes, keep, history, outputs } = e.data.data
             const known = new Set(outputs)
             const rows = se.data.ohlcv?.data as number[][] | undefined
-            const applied = current && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
+            const ready = current && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
                 keep.every((id: string) => se.map[id]?.env?.shared === se.shared) &&
                 (self as any).paneStruct.every((pane: any) =>
-                    (pane.overlays || []).every((ov: any) => known.has(ov.uuid))) &&
-                matchesRows(rows, history)
+                    (pane.overlays || []).every((ov: any) => known.has(ov.uuid)))
+            if (e.data.type === 'update-data') {
+                const tail = ready && changedTail(rows, history)
+                if (tail) {
+                    se.update(tail, e)
+                    editRevision = e.data.revision
+                } else {
+                    self.postMessage({ type: 'update-data-done', id: e.data.id, data: null })
+                }
+                break
+            }
+            const applied = ready && matchesRows(rows, history)
             if (applied) {
                 se.recalc_size()
                 await se.edit_scripts(panes, keep)
@@ -127,15 +148,6 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             await se.exec_all()
             editRevision = e.data.revision
             complete(e, 'exec-all-scripts-done')
-            break
-        case 'update-data':
-            DatasetWW.update_all(se, e.data.data)
-            if (e.data.data.ohlcv) {
-                se.update(e.data.data.ohlcv, e)
-                if (current) editRevision = e.data.revision
-            } else {
-                complete(e, 'update-data-done')
-            }
             break
         case 'exec-sel':
             await se.exec_sel(e.data.data)
