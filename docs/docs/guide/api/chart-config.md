@@ -265,7 +265,9 @@ The extra draw can help with `setSeries()`, `prependSeries()` and assigning new 
 
 On a switch, generated indicator arrays and legend values can be briefly empty. The scale may shift when results arrive, and mounting new panes can emit an extra `$chart-update`.
 
-The chart checks the first candle and timeframe to recognize a refresh. Indicators can blink if you roll the window with `setSeries([...rows.slice(1), row])` or add older candles through `setSeries()`. Use `prependSeries()` to keep existing values aligned when loading history. Use `updateCandle()` for live ticks. Leave this option off if your app polls by resending the full series.
+For the same timeframe and coordinate mode, the chart checks the first candle and samples up to three rows where the histories overlap. If a timestamp and its values match, the chart waits for indicators before drawing. This keeps indicators visible when you roll the window with `setSeries([...rows.slice(1), row])` or add older candles through `setSeries()`.
+
+The check can miss a refresh if all sampled candles changed. Unrelated symbols that share a sampled candle can also skip the early draw. Leave this option off if your app needs to avoid any blink during polling. Use `prependSeries()` to preserve the visible bars when loading history and `updateCandle()` for live ticks.
 
 ## config.CANDLE_TIME
 

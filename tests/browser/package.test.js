@@ -490,6 +490,8 @@ for (const indexBased of [false, true]) {
                 }
                 return view
             }
+            await frame()
+            await frame()
             const before = window.chartPixels()
             const small = await hold(() => c.setSeries(window.sampleRows(10000, 1704153600000)))
             const swap = await hold(() => c.setSeries(rows))
@@ -497,17 +499,18 @@ for (const indexBased of [false, true]) {
             const older = window.sampleRows(10, rows[0][0] - 600000)
             const prepend = await hold(() => c.prependSeries(older))
             fail = true
-            const failed = await hold(() => c.setSeries(rows.slice(0, -1)))
+            const replacement = window.sampleRows(30000, 1704153600000)
+            const failed = await hold(() => c.setSeries(replacement.slice(0, -1)))
             await frame()
             await frame()
             const afterError = window.indicator().data.length
             const errorClose = Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent)
             c.ww.exec = exec
-            await c.updateCandle(rows.at(-1))
+            await c.updateCandle(replacement.at(-1))
             return {
                 skipped: before === small.pixels, changed: small.pixels !== swap.pixels, swap: { ...swap, pixels: undefined }, count,
                 prepend: { ...prepend, pixels: undefined }, failed: failed.failed, afterError,
-                errorClose, last: rows.at(-1)[4], previous: rows.at(-2)[4],
+                errorClose, last: rows.at(-1)[4], previous: replacement.at(-2)[4],
                 recovered: window.indicator().data.at(-1)[1], expected: window.expectedSma()
             }
         })
@@ -2306,6 +2309,29 @@ async function trackIndicatorLengths(page) {
                 return exec(type, ...args)
             }
         }
+    })
+}
+
+for (const rolling of [true, false]) {
+    const change = rolling ? 'rolling the window' : 'adding older candles'
+    test(`CANDLES_FIRST retains indicators when ${change} with setSeries`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(() => window.createChart(false, { config: { CANDLES_FIRST: true } }))
+        await waitForChart(page)
+        await page.evaluate(() => window.chart.setSeries(window.sampleRows(20000)))
+        await trackIndicatorLengths(page)
+        const lengths = await page.evaluate(async rolling => {
+            const rows = window.sampleRows(20001)
+            const next = rolling
+                ? rows.slice(1)
+                : [...window.sampleRows(500, rows[0][0] - 500 * 60000), ...rows.slice(0, -1)]
+            await window.chart.setSeries(next)
+            // A different symbol can share every timestamp.
+            await window.chart.setSeries(next.map(([time, ...values]) => [time, ...values.map(v => v + 10)]))
+            return window.chart.lengths
+        }, rolling)
+        assert.deepEqual(lengths, [20000, 0])
+        await checkSma(page)
     })
 }
 

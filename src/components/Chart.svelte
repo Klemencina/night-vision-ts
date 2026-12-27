@@ -362,6 +362,22 @@
         lastCursorTimestamp = timestamp
     }
 
+    function sharesCandles(previous, next) {
+        if (!previous.length || !next.length) return false
+        const matches = (row, other) => row.every((value, i) => value === other?.[i])
+        if (matches(previous[0], next[0])) return true
+
+        // Sample inside the overlap to avoid a changing live candle at the edge.
+        // A single identical row is enough to prefer the normal draw schedule.
+        const [start, end] = Utils.fastFilter2(previous, next[0][0], next.at(-1)[0])
+        if (start >= end) return false
+        for (const fraction of [0.25, 0.5, 0.75]) {
+            const row = previous[start + Math.floor((end - start) * fraction)]
+            if (matches(row, Utils.nearestTs(row[0], next)[1])) return true
+        }
+        return false
+    }
+
     // Full update when the dataset or list of panes/overlays changes.
     // TODO: update only panes with overlay changes.
     export async function fullUpdate(opt = {}) {
@@ -388,7 +404,7 @@
         const reuse = previousMain && previousMain === hub.mainOv
         // Polling clients often resend a copy with only the tail changed.
         const refresh = replace && previousFrame === timeFrame && !ibc &&
-            previous[0]?.every((value, i) => value === scan.main[0]?.[i])
+            sharesCandles(previous, scan.main)
         const preview = series && !refresh && hub.panes().some(pane => pane.scripts?.length) &&
             scan.main.length > 10000 &&
             scan.main.length > 10 * hub.mainOv.dataSubset.length &&
