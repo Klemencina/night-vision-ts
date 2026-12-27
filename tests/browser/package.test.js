@@ -1726,6 +1726,12 @@ async function checkCandleFrames(t, defer) {
     await waitForChart(page)
     const result = await page.evaluate(async enabled => {
         const chart = window.chart
+        // MetaHub schedules one more layout after the grids mount. Let it draw
+        // before taking over the frames, or it counts as a candle redraw.
+        for (let idle = 0; idle < 3;) {
+            await new Promise(requestAnimationFrame)
+            idle = chart.meta.refreshTimer === null ? idle + 1 : 0
+        }
         // Step frames independently of the real worker and its message timing.
         const frames = new Map()
         let id = 0
