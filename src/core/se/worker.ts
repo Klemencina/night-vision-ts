@@ -108,6 +108,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                     (pane.overlays || []).every((ov: any) => known.has(ov.uuid))) &&
                 matchesRows(rows, history)
             if (applied) {
+                se.recalc_size()
                 await se.edit_scripts(panes, keep)
                 editRevision = e.data.revision
             }
