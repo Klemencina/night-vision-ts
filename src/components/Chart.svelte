@@ -3,6 +3,7 @@
     // Also, main event router, root of 'update' events
 
     import { onMount, onDestroy, untrack } from 'svelte'
+    import { cancelChart, scheduleChart } from '../core/chartFrame'
     import Cursor from '../core/cursor'
     import DataHub from '../core/dataHub'
     import MetaHub from '../core/metaHub'
@@ -70,12 +71,10 @@
     let renderedPaneIds = ''
     let layout = $state.raw(null)
 
-    let updateRaf = null
     let initialization = Promise.resolve()
     let disposed = false
     let cursorHideTimer = null
     let lastCursorTimestamp = null
-    const pendingInputs = []
     let pendingUpdate = null
 
     scan.calcIndexOffsets()
@@ -106,9 +105,7 @@
 
     onDestroy(() => {
         disposed = true
-        if (updateRaf !== null) cancelAnimationFrame(updateRaf)
-        updateRaf = null
-        pendingInputs.length = 0
+        cancelChart(flushUpdate)
         clearTimeout(cursorHideTimer)
         clearTimeout(storage.__afterAllId__)
         cursorHideTimer = null
@@ -267,32 +264,15 @@
         if (opt.refreshCursor) pendingUpdate.refreshCursor ??= { emit }
 
         if (opt.immediate) {
-            if (updateRaf != null && !pendingInputs.length) {
-                cancelAnimationFrame(updateRaf)
-                updateRaf = null
-            }
+            cancelChart(flushUpdate, true)
             flushUpdate()
             return
         }
-
         scheduleFrame()
     }
 
     function scheduleFrame(input) {
-        if (disposed) return
-        if (input && !pendingInputs.includes(input)) pendingInputs.push(input)
-        updateRaf ??= requestAnimationFrame(runFrame)
-    }
-
-    function runFrame() {
-        // Keep the frame reserved while range handlers queue their updates.
-        try {
-            for (const applyInput of pendingInputs) applyInput()
-        } finally {
-            pendingInputs.length = 0
-            updateRaf = null
-            flushUpdate()
-        }
+        if (!disposed) scheduleChart(flushUpdate, input)
     }
 
     function flushUpdate() {

@@ -440,18 +440,17 @@ export default class Input {
 
     flushTouchRangeUpdate = (): void => {
         if (this.disposed) return
-        let updated = false
-        if (this.pendingPan && this.drug) {
-            updated = this.mousedrag(this.pendingPan.x, this.pendingPan.y, true) || updated
-        }
-        if (this.pendingPinchScale !== undefined && this.pinch) {
-            updated = this.pinchZoom(this.pendingPinchScale, true) || updated
-        }
-        if (updated) {
-            this.changeRange()
-        }
+        const { pendingPan, pendingPinchScale } = this
         this.pendingPan = undefined
         this.pendingPinchScale = undefined
+        let updated = false
+        if (pendingPan && this.drug) {
+            updated = this.mousedrag(pendingPan.x, pendingPan.y, true)
+        }
+        if (pendingPinchScale !== undefined && this.pinch) {
+            updated = this.pinchZoom(pendingPinchScale, true) || updated
+        }
+        if (updated) this.changeRange()
     }
 
     calcOffset(): void {
