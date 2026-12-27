@@ -71,11 +71,16 @@ function complete(e: WorkerMessage, type: string): void {
 // can supply live environments. Errors and other commands break the chain.
 let editRevision: number | undefined
 
+// Custom overlays can write to generated rows, even while they are being
+// removed. Edits would keep those rows, so this stays set for good.
+let customLoaded = false
+
 async function handleMessage(e: WorkerMessage): Promise<void> {
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
     editRevision = undefined
     switch (e.data.type) {
         case 'upload-scripts':
+            if (!e.data.data.builtinsOnly) customLoaded = true
             ;(self as any).scriptLib = e.data.data
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break
@@ -93,7 +98,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            const editable = (self as any).scriptLib.builtinsOnly &&
+            const editable = !customLoaded &&
                 !Object.keys(se.mods).length && Object.keys(se.data).length === 1
             se.send('data-uploaded', { editable }, e.data.id)
             break
