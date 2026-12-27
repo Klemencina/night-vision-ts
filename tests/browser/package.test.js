@@ -2273,6 +2273,94 @@ test('caches the idle range tool and refreshes measurements across gaps', async 
     })
 })
 
+test('a custom override and edited built-in scripts stay on their own chart', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const open = async scripts => {
+            const root = document.createElement('div')
+            document.body.append(root)
+            const chart = new NightVision(root, {
+                width: 600,
+                height: 300,
+                scripts,
+                config: { CANDLE_TIME: false },
+                data: { panes: [{ overlays: [{ type: 'Candles', data: window.sampleRows() }] }] }
+            })
+            await Promise.resolve()
+            await chart.comp.getChart().whenReady()
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+            return { chart, root }
+        }
+        const code = `// NavyJS~0.2-lite
+[OVERLAY name=Candles, ctx=Canvas, version=1.0.0]
+draw(ctx) { }
+`
+        const first = await open([])
+        const second = await open([])
+        const custom = await open([{ name: 'Candles', code }])
+        const last = await open([])
+        // The next chart must not see changes made to an open one
+        const edited = await open([])
+        const { prefabs, iScripts } = edited.chart.scriptHub
+        prefabs.Candles.static.yRange = () => [1, 0]
+        prefabs.Candles.make = () => null
+        iScripts.SMA.code.update = ''
+        const fresh = await open([])
+        // A redraw can still be pending after readiness. Compare the settled charts
+        await new Promise(done => setTimeout(done, 300))
+        const pixels = [first, second, custom, last, fresh].map(({ root }) =>
+            [...root.querySelectorAll('canvas')].map(canvas =>
+                canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.join()
+            ).join()
+        )
+        await fresh.chart.addIndicator(0, { type: 'SMA', props: { length: 5 } })
+        const row = fresh.chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)
+        const sma = window.sampleRows().slice(-5).reduce((sum, x) => sum + x[4], 0) / 5
+        for (const { chart } of [first, second, custom, last, edited, fresh]) chart.destroy()
+        return { same: pixels.map(image => image === pixels[0]), sma: Math.abs(row[1] - sma) < 1e-8 }
+    })
+    assert.deepEqual(result, { same: [true, true, false, true, true], sma: true })
+})
+
+test('a destroyed chart and its edited scripts are garbage collected', {
+    skip: browserName !== 'chromium'
+}, async t => {
+    const page = await openChartPage(t)
+    // The first chart parses the scripts and the second one uses the shared result
+    await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        window.refs = []
+        for (let i = 0; i < 2; i++) {
+            const root = document.body.appendChild(document.createElement('div'))
+            const chart = new NightVision(root, {
+                width: 600,
+                height: 300,
+                data: { panes: [{ overlays: [{ type: 'Candles', data: window.sampleRows() }] }] }
+            })
+            await Promise.resolve()
+            await chart.comp.getChart().whenReady()
+            const { prefabs, iScripts } = chart.scriptHub
+            const buffer = new Uint8Array(1024 * 1024)
+            prefabs.Candles.static.yRange = () => [buffer[0], chart.data.panes.length]
+            const { static: statics, make } = prefabs.Candles
+            window.refs.push([chart, buffer, statics, make, iScripts.SMA].map(x => new WeakRef(x)))
+            chart.destroy()
+            root.remove()
+        }
+    })
+    const session = await page.context().newCDPSession(page)
+    let alive
+    for (let i = 0; i < 20; i++) {
+        await page.waitForTimeout(100)
+        await session.send('HeapProfiler.collectGarbage')
+        alive = await page.evaluate(() => window.refs.map(refs => refs.map(ref => !!ref.deref())))
+        if (!alive.flat().includes(true)) break
+    }
+    const released = Array(5).fill(false)
+    assert.deepEqual(alive, [released, released])
+})
+
 test('loads current history when adding an indicator after local candle updates', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {

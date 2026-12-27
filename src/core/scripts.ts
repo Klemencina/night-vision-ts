@@ -3,13 +3,38 @@
 // (sharing prefabs b/w nvjs instances)
 
 import Parser from '../core/navy/parser'
+import { compileOverlay } from '../core/navy/parserOv'
 import WebWork from '../core/se/webWork'
 
 const Overlays = (import.meta as any).glob('../scripts/*.navy', { eager: true })
 const Tools = (import.meta as any).glob('../scripts/tools/*.navy', { eager: true })
 const Indicators = (import.meta as any).glob('../scripts/indicators/*.navy', { eager: true })
-// Custom scripts can replace a bundled overlay under the same name
-const bundled = new Set([Overlays, Tools].flatMap(x => Object.values(x).map(m => (m as any).default)))
+
+// Parsed bundled scripts, shared by all charts. Only text and definitions belong
+// here: compiled objects are given to a chart and must be released with it
+const bundled = new Map<string, ReturnType<typeof parsedText> | null>([Overlays, Tools, Indicators]
+    .flatMap(x => Object.values(x).map(m => [(m as any).default, null])))
+
+function parsedText({ overlays, indicators }: Parser) {
+    return {
+        overlays: overlays.map(({ tagProps, code, staticCode, flags }) =>
+            ({ tagProps, code, staticCode, flags })),
+        indicators
+    }
+}
+
+function parseScript(src: string) {
+    const text = bundled.get(src)
+    if (text) {
+        return {
+            overlays: text.overlays.map(ov => ({ tagProps: ov.tagProps, ...compileOverlay(ov) })),
+            indicators: text.indicators
+        }
+    }
+    const parser = new Parser(src)
+    if (bundled.has(src)) bundled.set(src, parsedText(parser))
+    return parser
+}
 
 interface Prefab {
     name: string
@@ -71,7 +96,7 @@ class Scripts {
         this.prefabs = {}
         this.iScripts = {}
         for (var s of this.srcLib) {
-            let parser = new Parser(s)
+            let parser = parseScript(s)
             for (var ov of parser.overlays) {
                 this.prefabs[ov.tagProps.name] = {
                     name: ov.tagProps.name,
@@ -94,7 +119,7 @@ class Scripts {
                         update: ind.update,
                         post: ind.post
                     },
-                    propsMeta: ind.propsMeta
+                    propsMeta: ind.propsMeta.map(x => ({ ...x }))
                 }
             }
         }
