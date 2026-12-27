@@ -2199,3 +2199,131 @@ for (const density of [1.25, 2]) {
         assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
     })
 }
+
+for (const density of [1, 1.25, 2]) {
+    test(`restores chart canvases and cursor caches at ${density}× density`, async t => {
+        const page = await openChartPage(t, density)
+        await page.evaluate(async () => {
+            const { NightVision } = await import('night-vision-ts')
+            const data = window.sampleRows()
+            const pane = () => ({
+                settings: { scaleTemplate: [['B'], ['A']] },
+                overlays: [
+                    { type: 'Candles', data },
+                    { type: 'Spline', settings: { scale: 'B' }, data: data.map(r => [r[0], r[4]]) }
+                ]
+            })
+            window.chart = new NightVision('chart', {
+                width: 720, height: 440, config: { CANDLE_TIME: false },
+                data: { panes: [pane(), pane()] }
+            })
+            await window.chart.setSeries(data)
+        })
+        await page.waitForFunction(() => document.querySelectorAll('canvas').length === 7)
+        await page.mouse.move(300, 120)
+        const failures = await page.evaluate(async () => {
+            const chart = window.chart
+            const canvases = [...document.querySelectorAll('canvas')]
+            const grid = document.querySelector('.nvjs-grid canvas')
+            const failures = []
+            const draw = (cursorOnly = false) =>
+                chart.update('layout', { immediate: true, layout: false, cursorOnly })
+            const snapshot = () => canvases.map(c => c.toDataURL())
+            function check(label, expected) {
+                canvases.forEach((c, i) => {
+                    if (c.getContext('2d').getTransform().a !== devicePixelRatio ||
+                        c.toDataURL() !== expected[i]) failures.push([label, c.id])
+                })
+            }
+            function lose(c) {
+                if (!c.dispatchEvent(new Event('contextlost', { cancelable: true }))) {
+                    throw new Error('Canvas restoration was canceled')
+                }
+            }
+            function restore(c) {
+                c.getContext('2d').reset()
+                c.dispatchEvent(new Event('contextrestored'))
+            }
+            let cache
+            const proto = CanvasRenderingContext2D.prototype
+            const copy = proto.drawImage
+            proto.drawImage = function (source, ...args) {
+                if (source === grid && !this.canvas.isConnected) cache = this.canvas
+                return copy.call(this, source, ...args)
+            }
+            draw()
+            const before = snapshot()
+            for (const order of ['visible', 'cache', 'cache-first', 'visible-first']) {
+                draw(true)
+                if (!cache) throw new Error('Cursor cache was not captured')
+                const bitmap = cache
+                if (order !== 'cache') lose(grid)
+                if (order !== 'visible') lose(bitmap)
+                if (order.startsWith('cache')) restore(bitmap)
+                if (order !== 'cache') restore(grid)
+                if (order === 'visible-first') restore(bitmap)
+                check(order, before)
+                draw(true)
+                check(order + ' cursor', before)
+                draw()
+            }
+            for (const c of canvases) {
+                lose(c)
+                restore(c)
+            }
+            check('all', before)
+
+            canvases.forEach(lose)
+            const last = chart.hub.mainOv.data.at(-1)
+            await chart.updateCandle([last[0], 175, 190, 170, 185, 4000])
+            Object.defineProperty(window, 'devicePixelRatio', { value: devicePixelRatio === 2 ? 1 : 2 })
+            chart.resize(780, 500)
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            draw()
+            const changed = snapshot()
+            canvases.forEach(restore)
+            check('tick and resize', changed)
+            canvases.forEach(lose)
+            chart.destroy()
+            canvases.forEach(restore)
+            return failures
+        })
+        assert.deepEqual(failures, [])
+    })
+}
+
+test('removes canvas context listeners on destroy and remount', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => {
+        const proto = HTMLCanvasElement.prototype
+        const listeners = new Map()
+        for (const method of ['addEventListener', 'removeEventListener']) {
+            const original = proto[method]
+            proto[method] = function (type, listener, ...args) {
+                if (type === 'contextlost' || type === 'contextrestored') {
+                    if (!listeners.has(this)) listeners.set(this, new Set())
+                    listeners.get(this)[method === 'addEventListener' ? 'add' : 'delete'](listener)
+                }
+                return original.call(this, type, listener, ...args)
+            }
+        }
+        window.activeCanvases = () => [...listeners].filter(([, handlers]) => handlers.size)
+    })
+    for (let mount = 0; mount < 2; mount++) {
+        await page.evaluate(() => window.createChart())
+        await waitForChart(page)
+        await page.mouse.move(300 + mount * 20, 120)
+        const counts = await page.evaluate(() => {
+            window.chart.update('layout', { immediate: true, layout: false, cursorOnly: true })
+            const active = window.activeCanvases()
+            const visible = active.filter(([c]) => c.isConnected)
+            const hidden = active.filter(([c]) => !c.isConnected)
+            const counts = active.map(([, handlers]) => handlers.size)
+            for (const [c] of visible) c.dispatchEvent(new Event('contextlost'))
+            window.chart.destroy()
+            for (const [c] of visible) c.dispatchEvent(new Event('contextrestored'))
+            return [visible.length, hidden.length, Math.max(...counts), window.activeCanvases().length]
+        })
+        assert.deepEqual(counts, [3, 2, 1, 0])
+    }
+})

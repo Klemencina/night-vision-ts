@@ -434,7 +434,7 @@
     onmouseover={onMouseOver}
     onmouseleave={onMouseLeave}
 >
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} use:dpr.watchRestore={resizeWatch}></canvas>
     {#if scales.length > 1 && showSwitch}
         <ScaleSelector {id} {props} {layout} {scales} {side} />
     {/if}
