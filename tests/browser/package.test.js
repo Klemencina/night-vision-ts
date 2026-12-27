@@ -2214,7 +2214,8 @@ async function createRefreshPage(t, { indexBased = false, touch = false, line = 
         if (touch) window.onorientationchange = null
         // Live listeners on targets that outlive a refresh
         const live = new Map()
-        window.listeners = () => [...live.values()].reduce((sum, handlers) => sum + handlers.length, 0)
+        window.listeners = () => [...live].reduce((sum, [target, handlers]) =>
+            sum + (target.isConnected === false ? 0 : handlers.length), 0)
         const { addEventListener, removeEventListener } = EventTarget.prototype
         const list = target => {
             const counted = target === window || target === document || target instanceof HTMLCanvasElement
