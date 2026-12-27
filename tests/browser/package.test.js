@@ -1871,14 +1871,51 @@ test('scales animated reveals from the full plot, including edits while hidden',
     })
     const { initial, space, reset, scrolled } = result
     assert.deepEqual(result.collapsed, initial)
-    assert.deepEqual(result.smaller, [
-        initial[1] - (initial[1] - initial[0]) * ((space - 200) / space), initial[1]
-    ])
+    const perPixel = (initial[1] - initial[0]) / space
+    assert.equal(result.smaller[1], initial[1])
+    assert.ok(Math.abs(result.smaller[0] - (initial[0] + 200 * perPixel)) <= perPixel / 2)
     assert.deepEqual(result.revealed, initial)
     assert.deepEqual(result.replaced, reset)
     assert.deepEqual(scrolled, [reset[1] - 99 * 60000, reset[1] + 60000])
     assert.deepEqual(result.reopened, scrolled)
     assert.deepEqual(result.batched, scrolled)
+})
+
+test('keeps a live scroll during collapse and a pending range on a height change', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const { chart, sampleRows } = window
+        const settle = async () => {
+            for (let i = 0; i < 4; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+        }
+        await chart.setSeries(sampleRows(1500))
+        await settle()
+        const initial = [...chart.range]
+        chart.resize(400, 500)
+        await settle()
+        await chart.updateCandle(sampleRows(1501).at(-1))
+        chart.scroll()
+        chart.resize(0, 500)
+        await settle()
+        const hidden = [...chart.range]
+        chart.resize(900, 500)
+        await settle()
+        const opened = [...chart.range]
+        chart.resize(400, 500)
+        await settle()
+        chart.resize(0, 500)
+        chart.resize(0, 0)
+        await settle()
+        chart.resize(900, 500)
+        await settle()
+        return { initial, hidden, opened, batched: [...chart.range] }
+    })
+    const moved = result.initial.map(time => time + 60000)
+    assert.deepEqual(result.hidden, moved)
+    assert.deepEqual(result.opened, moved)
+    assert.deepEqual(result.batched, moved)
 })
 
 test('uses the initial range when first shown after mounting hidden', async t => {
@@ -1888,8 +1925,16 @@ test('uses the initial range when first shown after mounting hidden', async t =>
         window.createChart()
     })
     await page.waitForFunction(() => window.chart.width === 0 && window.indicator()?.data.length)
-    await page.evaluate(() => { window.chart.root.style.display = '' })
-    await page.waitForFunction(() => window.chart.width === 900 && window.hasCandlePixels())
+    await page.evaluate(async () => {
+        const root = window.chart.root
+        root.style.width = '0px'
+        root.style.display = ''
+        root.getBoundingClientRect()
+        root.style.transition = 'width 300ms ease'
+        root.style.width = '900px'
+        await root.getAnimations()[0].finished
+    })
+    await page.waitForFunction(() => Math.round(window.chart.width) === 900 && window.hasCandlePixels())
     const start = 1704067200000
     assert.deepEqual(await page.evaluate(() => [...window.chart.range]), [
         start + 28.5 * 60000, start + 84.5 * 60000

@@ -118,7 +118,7 @@ class NightVision {
         space: number
         range: [number, number]
         expected: [number, number]
-        phase: 'shrinking' | 'hidden' | 'opening'
+        phase: 'initial' | 'shrinking' | 'hidden' | 'opening'
     } | null = null
     private _pendingRemountRange: [number, number] | null = null
 
@@ -402,16 +402,29 @@ class NightVision {
         const space = layout?.main?.spacex ?? width
         let start = this._resizeStart
         const current = this._pendingRemountRange ?? range
+        // A chart mounted without a plot has no width to scale from.
+        if (!start && space < 1 && nextWidth > width) {
+            start = { width, space, range, expected: current, phase: 'initial' }
+        }
         if (start?.phase === 'hidden') {
             // A series reset, scroll or range edit belongs to the full plot.
             start.range = current
-        } else if (start && (
-            current[0] !== start.expected[0] || current[1] !== start.expected[1] ||
-            (start.phase === 'shrinking' && nextWidth > width) ||
-            (start.phase === 'opening' && nextWidth < width)
-        )) {
-            // A visible range edit or a change of direction ends the sequence.
-            start = null
+        } else if (start) {
+            const left = current[0] - start.expected[0]
+            const right = current[1] - start.expected[1]
+            const growing = nextWidth > width
+            if (start.phase === 'initial' && growing && !left && !right) {
+                this._resizeStart = start
+                return current
+            }
+            const tolerance = 2 * Number.EPSILON * Math.max(Math.abs(current[0]), Math.abs(current[1]))
+            if (start.phase === 'initial' || growing !== (start.phase === 'opening') ||
+                Math.abs(left - right) > tolerance) {
+                start = null
+            } else if (right) {
+                // A pan or live scroll moves both ends without changing zoom.
+                start.range = [start.range[0] + right, start.range[1] + right]
+            }
         }
         if (!start && nextWidth < width && space > 0) {
             start = { width, space, range, expected: range, phase: 'shrinking' }
@@ -988,7 +1001,9 @@ class NightVision {
         const heightChanged = !this._sameSize(this._props.height, height)
         if (!widthChanged && !heightChanged) return
 
-        const range = widthChanged ? this._rangeForWidth(width) : this._copyRange()
+        const range = widthChanged
+            ? this._rangeForWidth(width)
+            : this._pendingRemountRange || this._copyRange()
         this._props.width = width
         this._props.height = height
         this._resizeMounted(range)
