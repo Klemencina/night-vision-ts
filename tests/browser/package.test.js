@@ -2199,3 +2199,45 @@ for (const density of [1.25, 2]) {
         assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
     })
 }
+
+test('autoPrec rechecks live prices without converting unchanged numbers on every bar', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await page.goto(origin)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const code = `// Navy ~ 0.2-lite
+[INDICATOR name=Digits, version=1.0.0]
+[UPDATE]
+let calls = 0
+const original = Number.prototype.toString
+Number.prototype.toString = function() {
+    calls++
+    return original.call(this)
+}
+let digits
+try {
+    digits = autoPrec()
+} finally {
+    Number.prototype.toString = original
+}
+Spline([digits, calls], {})
+`
+        const data = window.sampleRows()
+        const chart = new NightVision('chart', {
+            scripts: [{ code }],
+            data: { panes: [{
+                overlays: [{ type: 'Candles', main: true, data }],
+                scripts: [{ type: 'Digits' }]
+            }] }
+        })
+        await chart.exportState()
+        const last = () => chart.hub.allOverlays().find(o => o.prod).data.at(-1).slice(1)
+        const history = last()
+        const row = [...data.at(-1)]
+        row[4] += 0.125
+        await chart.updateCandle(row)
+        return [history, last()]
+    })
+    assert.deepEqual(result, [[0, 0], [3, 1]])
+})
