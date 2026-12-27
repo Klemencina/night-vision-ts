@@ -125,6 +125,82 @@ export class Columns {
         }
         return y
     }
+
+    change(x: Column, len: number, _id: string): Column {
+        return this.map(`${_id}<-change(${len})`, i => x[i] - x[i - len])
+    }
+
+    sub(x: Column, y: Column, _id: string): Column {
+        return this.map(`${_id}<-sub`, i => x[i] - y[i])
+    }
+
+    stdev(x: Column, len: number, _id: string): Column {
+        const id = `${_id}<-stdev(${len})`
+        const avg = this.sma(x, len, id)
+        return this.map(id, i => {
+            const mean = avg[i]
+            let sum = 0
+            for (let j = i, last = i - len; j > last; j--) {
+                const d = x[j] - mean
+                sum += d * d
+            }
+            return Math.sqrt(sum / len)
+        })
+    }
+
+    // y = (a * x + b * previous y) / div
+    smooth(id: string, x: Column, a: number, b: number, div: number): Column {
+        const y = this.col(id)
+        const { pad, n } = this
+        let last = y[pad - 1]
+        for (let i = pad, end = pad + n; i < end; i++) y[i] = last = (a * x[i] + b * last) / div
+        // ScriptStd starts over with sma() after NaN, which would last until here
+        if (last !== last) throw new Error('Unusual series')
+        return y
+    }
+
+    ema(x: Column, len: number, _id: string): Column {
+        const a = 2 / (len + 1)
+        return this.smooth(`${_id}<-ema(${len})`, x, a, 1 - a, 1)
+    }
+
+    rma(x: Column, len: number, _id: string): Column {
+        return this.smooth(`${_id}<-rma(${len})`, x, 1, len - 1, len)
+    }
+
+    atr(len: number, _id: string): Column {
+        const { high, low, close } = this
+        const id = `${_id}<-atr(${len})`
+        const tr = this.map(id, i => Math.max(
+            Math.max(high[i] - low[i], Math.abs(high[i] - close[i - 1])),
+            Math.abs(low[i] - close[i - 1])
+        ))
+        return this.rma(tr, len, id)
+    }
+
+    // Only for prices, there is no NaN. The newest of equal values wins (0 & -0)
+    extremum(id: string, x: Column, len: number, sign: number): Column {
+        const y = this.col(id)
+        let at = -1
+        for (let i = this.pad, end = i + this.n; i < end; i++) {
+            if (at >= 0 && at > i - len) {
+                if (sign * x[i] >= sign * x[at]) at = i
+            } else {
+                at = i
+                for (let j = i - 1; j > i - len; j--) if (sign * x[j] > sign * x[at]) at = j
+            }
+            y[i] = x[at]
+        }
+        return y
+    }
+
+    highest(x: Column, len: number, _id: string): Column {
+        return this.extremum(`${_id}<-highest(${len})`, x, len, 1)
+    }
+
+    lowest(x: Column, len: number, _id: string): Column {
+        return this.extremum(`${_id}<-lowest(${len})`, x, len, -1)
+    }
 }
 
 /** Fast part of a historical calculation */
