@@ -2,7 +2,7 @@
 
 import { candlePrecision } from '../candleData'
 import { packRows } from './rowTransfer'
-import { independent } from './independent'
+import { independent, safeLookbacks } from './independent'
 import type { Overlay, Pane } from '../dataHub'
 import type { PropMeta } from '../navy/parserInd'
 import type { OverlayUpdate } from './script_engine'
@@ -36,21 +36,6 @@ function simpleOptions(options: unknown, settings = false): boolean {
 
 function validId(id?: string): id is string {
     return typeof id === 'string' && id.length > 0 && !(id in Object.prototype)
-}
-
-// A retained series keeps its previous buffer length. Coerced or fractional
-// indices can then produce different values or errors from a fresh run.
-function safeLookbacks(meta: PropMeta[], props: Record<string, any>, bars: number): boolean {
-    return meta.every(({ name, type, def }) => {
-        if (!(name in props)) return true
-        const value = props[name]
-        if (type === 'number') return Number.isFinite(value)
-        // Stoch declares its periods with numeric defaults and no explicit type.
-        if (type !== 'integer' && !(type === 'string' && typeof def === 'number')) return true
-        if (!Number.isSafeInteger(value)) return false
-        if (name === 'prec') return value >= 0 && value <= 100
-        return name === 'zIndex' || value > 0 && value <= bars
-    })
 }
 
 function scriptKeys(panes: Pane[], hub: Chart['scriptHub'], bars: number): Map<string, string> | undefined {

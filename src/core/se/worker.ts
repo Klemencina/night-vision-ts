@@ -4,7 +4,8 @@ import se, { mergeDeltas } from './script_engine'
 import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
-import { independent } from './independent'
+import { independent, safeLookbacks } from './independent'
+import { displayProps } from './displayProps'
 import { changedTail, matchesRows, packRows, unpackRows } from './rowTransfer'
 
 // Storage of indicators & overlays
@@ -76,6 +77,20 @@ let editRevision: number | undefined
 // Custom sources could alter shared code, so they rule this out for good.
 let settled = new Set<string>()
 let customLoaded = false
+
+// Shared price buffers keep their size between edits. After an unusual length
+// a new run can return other rows, until a full run creates new buffers.
+let safeBuffers = false
+
+function lookbacksSafe(): boolean {
+    const bars = (se.data.ohlcv?.data as number[][] | undefined)?.length ?? 0
+    return Object.values(se.map).every(({ type, code, props }) => {
+        const meta = (self as any).scriptLib.iScripts?.[type]?.propsMeta
+        const display = displayProps(code)
+        return !!meta && safeLookbacks(meta.filter(({ name }: { name: string }) =>
+            name !== 'prec' && !display?.has(name)), props, bars)
+    })
+}
 
 // Rows without a valid time do not line up with a later full run.
 function plainTick(data: Record<string, any[][]>): boolean {
@@ -158,14 +173,19 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
         }
         case 'exec-all-scripts':
             ;(self as any).paneStruct = e.data.data
+            safeBuffers = false
             await se.exec_all()
-            if (!customLoaded) settled = new Set(Object.keys(se.map))
+            safeBuffers = !customLoaded && lookbacksSafe()
+            if (safeBuffers) settled = new Set(Object.keys(se.map))
             editRevision = e.data.revision
             complete(e, 'exec-all-scripts-done')
             break
-        case 'exec-sel':
+        case 'exec-sel': {
+            const safe = safeBuffers
+            safeBuffers = false
             if (!await se.restyle(e.data.data, reusable)) await se.exec_sel(e.data.data)
-            if (!customLoaded) {
+            safeBuffers = safe && lookbacksSafe()
+            if (safeBuffers) {
                 for (const id of Object.keys(e.data.data)) {
                     if (Object.hasOwn(se.map, id)) reusable.add(id)
                 }
@@ -173,6 +193,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             }
             complete(e, 'exec-sel-done')
             break
+        }
         default:
             throw new Error(`Unknown worker command: ${e.data.type}`)
     }

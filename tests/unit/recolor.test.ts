@@ -8,7 +8,9 @@ import '../../src/core/se/worker'
 const sources = Object.values(import.meta.glob('../../src/scripts/indicators/*.navy', { eager: true }))
     .map((x: any) => x.default)
 const shipped = Object.fromEntries(sources.flatMap(src => new Parser(src).indicators)
-    .map(x => [x.tagProps.name, { code: { init: x.init, update: x.update, post: x.post } }]))
+    .map(x => [x.tagProps.name, {
+        code: { init: x.init, update: x.update, post: x.post }, propsMeta: x.propsMeta
+    }]))
 const types = Object.keys(shipped)
 const calculated: Record<string, any> = {
     length: 7, offset: 0.5, sigma: 3, stddev: 1, smooth: 4, mult: 2, trueRange: false,
@@ -55,7 +57,7 @@ async function run(commands: Command[], calculate = false) {
     const ids = new Map<string, string>()
     let waiting: (() => void) | undefined
     vi.spyOn(self, 'postMessage').mockImplementation((message: any) => {
-        const { type, id, data } = structuredClone(message)
+        const { type, id, data, error } = structuredClone(message)
         if (type === 'overlay-data') {
             for (const pane of data) {
                 pane.overlays.forEach((ov: any, i: number) => {
@@ -67,7 +69,7 @@ async function run(commands: Command[], calculate = false) {
         if (type === 'engine-state') delete data.last_perf
         const known = type === 'overlay-update'
             ? Object.fromEntries(Object.entries(data).map(([key, x]) => [ids.get(key), x])) : data
-        replies.push({ type, data: known })
+        replies.push({ type, data: known, error: error?.message })
         if (id === `recolor-${sequence}`) waiting?.()
     })
     const step = vi.spyOn(se, 'step')
@@ -118,7 +120,7 @@ describe('display-only indicator edits', () => {
             for (const name of names) {
                 const list = name === 'colors'
                 const values = /color/i.test(name) ? ['#010203', 'rgba(1,2,3,.5)', '', null]
-                    : display?.has(name) || /^(prec|zIndex)$/.test(name) ? [3, -7.5, 'x', null] : [calculated[name]]
+                    : display?.has(name) || /^(prec|zIndex)$/.test(name) ? [3, -7.5, 'x', null] : [type === 'Ribbon' && name === 'start' ? 4 : calculated[name]]
                 for (const value of values) {
                     expect(value).not.toBeUndefined()
                     edit({ [name]: list ? [value, '#fff'] : value }, !!display?.has(name) && !list)
@@ -190,6 +192,24 @@ describe('display-only indicator edits', () => {
         expect(work[3]).toBe(0)
     })
 
+    // Text and fractional lengths leave odd sizes on the shared price buffers.
+    // exec-sel keeps those buffers, so a later full run can return other rows.
+    it.each<[string, any[]]>([
+        ['text lengths', [{ MOM: { length: '100' } }, { MOM: { color: 'red' } }, { ROC: { length: '9' } }, { MOM: { color: 'blue' } }]],
+        ['numbers after text', [{ ROC: { length: '9' } }, { ROC: { length: 9 } }, { MOM: { length: '100' } },
+            { MOM: { color: 'red' } }, { MOM: { length: 100 } }, { MOM: { color: 'blue' } }]],
+        ['a fraction', [{ MOM: { length: 12.5 } }, { MOM: { color: 'red' } }, { MOM: { length: 12 } }, { ROC: { color: 'red' } }]],
+        ['Stoch text periods', [{ Stoch: { paramK: '9' } }, { Stoch: { kColor: 'red' } }, { Stoch: { paramK: '100' } }, { Stoch: { kColor: 'blue' } }]]
+    ])('follows the retained buffers after %s', async (_name, deltas) => {
+        const commands: Command[] = [upload(), history(), layout(['MOM', 'ROC', 'Stoch'])]
+        deltas.forEach((delta, i) => commands.push(['exec-sel', delta], ['update-data', tick(last + (i >> 1) * minute, 90 + i)]))
+        const recolor: Command = ['exec-sel', { MOM: { color: 'red' }, ROC: { color: 'red' } }]
+        const work = await matches([...commands, recolor, layout(['MOM', 'ROC', 'Stoch']), recolor])
+        expect(work.at(-3)).toBeGreaterThan(0)
+        // A new full run creates new buffers.
+        expect(work.at(-1)).toBe(0)
+    })
+
     // Deterministic sequences, so a failure names the seed which found it.
     for (let seed = 1; seed <= 12; seed++) {
         it(`matches full runs after random live updates, seed ${seed}`, async () => {
@@ -198,12 +218,13 @@ describe('display-only indicator edits', () => {
                 state = Math.imul(state, 1664525) + 1013904223 >>> 0
                 return state / 2 ** 32
             }
-            const size = [2, 3, 12, 40][seed % 4]
+            const size = [3, 55, 80, 120][seed % 4]
             const row = (time: number) => {
                 const x = random() < 0.12 && seed % 3 === 0 ? (random() < 0.7 ? NaN : 0) : 20 + random() * 100
                 return [time, x, x + random() * 5, x - random() * 6, x + random() - 0.5, random() * 100]
             }
             const names = [...independent]
+            const odd = seed > 8
             const rows = Array.from({ length: size }, (_, i) => row(minute * (100 + i)))
             const props = seed % 2 ? {} : { length: 3, number: 4, step: 3, smooth: 2, fast: 3, slow: 7,
                 short: 2, long: 4, paramK: 3, paramD: 4, convLength: 3, baseLength: 4, laggingLength: 6 }
@@ -237,10 +258,19 @@ describe('display-only indicator edits', () => {
                 commands.push(['exec-sel', Object.fromEntries(some.map(x => [x, { zIndex: ++shown }]))])
                 if (!corrected) fast.push(commands.length - 1)
                 if (random() < 0.2) commands.push(['exec-sel', { RSI: { length: 2 + Math.floor(random() * 30) } }])
+                if (odd && random() < 0.3) {
+                    const lengths = ['9', '12', '100', 12.5, 0, -3, 200, 9]
+                    const type = names[Math.floor(random() * names.length)]
+                    const name = type === 'Stoch' ? 'paramK' : type === 'MACD' ? 'fast' : 'length'
+                    const length = lengths[Math.floor(random() * lengths.length)]
+                    commands.push(['exec-sel', { [type]: { [name]: length } }])
+                    // A fraction makes every run fail until the buffers are new.
+                    if (random() < (length === 12.5 ? 0.8 : 0.1)) commands.push(layout(names, { props }))
+                }
             }
             const work = await matches(commands)
             // Make sure that the comparison covers edits which skip the history.
-            expect(fast.filter(i => work[i] === 0).length).toBeGreaterThan(3)
+            if (size > 50 && !odd) expect(fast.filter(i => work[i] === 0).length).toBeGreaterThan(3)
         })
     }
 
