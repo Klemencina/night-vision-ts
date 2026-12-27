@@ -149,6 +149,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             }
             const applied = ready && matchesRows(rows, history)
             if (applied) {
+                se.recalc_size()
                 await se.edit_scripts(panes, keep)
                 editRevision = e.data.revision
             }
