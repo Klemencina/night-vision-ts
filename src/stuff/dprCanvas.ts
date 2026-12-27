@@ -64,4 +64,18 @@ function resize(
     return true
 }
 
-export default { setup, resize }
+// A restored context has lost both its pixels and its DPR transform.
+function watchRestore(canvas: HTMLCanvasElement, resizeWatch: () => void) {
+    function restore() {
+        delete (canvas as any).__nvjsDpr
+        resizeWatch()
+    }
+    canvas.addEventListener('contextrestored', restore)
+    return {
+        destroy() {
+            canvas.removeEventListener('contextrestored', restore)
+        }
+    }
+}
+
+export default { setup, resize, watchRestore }

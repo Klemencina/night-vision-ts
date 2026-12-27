@@ -36,7 +36,7 @@ const fixture = vi.hoisted(() => {
 vi.mock('../../src/core/dataHub', () => ({ default: { instance: () => fixture.hub } }))
 vi.mock('../../src/core/metaHub', () => ({ default: { instance: () => fixture.meta } }))
 vi.mock('../../src/core/dataScanner', () => ({ default: { instance: () => fixture.scan } }))
-vi.mock('../../src/stuff/context', () => ({ default: class {} }))
+vi.mock('../../src/stuff/context', () => ({ default: class { canvas = document.createElement('canvas') } }))
 vi.mock('../../src/core/layout', () => ({
     default: class {
         main = { startx: 0, pxStep: 1, x2ti: (x: number) => x }
