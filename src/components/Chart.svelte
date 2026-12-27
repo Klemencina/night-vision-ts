@@ -256,16 +256,18 @@
         updateCursorEvent({ x, y, gridId, mode, visible }, emit, true)
     }
 
-    // A new layout can put another price or time under a resting crosshair.
-    function syncCursor(refreshCursor, emit, previousWidth) {
-        // An empty chart has no axes to read.
-        if (cursor.scales && layout.main) cursor.yValues(layout)
-        if (refreshCursor) {
-            refreshSelection(refreshCursor.emit, refreshCursor.delay)
-        } else if (cursor.pointerX !== undefined && layout.main && layout.main.width !== previousWidth) {
-            // Wider price labels squeeze the candles sideways, like a range change.
-            refreshSelection(emit, props.config.QUANTIZE_AFTER)
+    // A new layout can put another price under a resting crosshair.
+    function updateCursorPrices() {
+        const grid = layout.grids?.[cursor.gridId]
+        // A collapsed pane has no axis to read.
+        if (!cursor.scales || !(grid?.height > 0)) return
+        const prices = {}
+        for (const scale of Object.values(grid.scales)) {
+            const id = scale.scaleSpecs.id
+            const price = cursor.y2value(cursor.y, scale)
+            prices[id] = Number.isFinite(price) ? price : cursor.scales[id]
         }
+        cursor.scales = prices
     }
 
     function update(opt = {}, emit = true) {
@@ -319,9 +321,11 @@
             // update layout and remake grid without re-running fullUpdate (loadScripts).
             const remake = scan.panesChanged()
             if (remake) scan.updatePanesHash()
-            const previousWidth = layout?.main?.width
             layout = new Layout(chartProps, hub, meta)
-            syncCursor(refreshCursor, emit, previousWidth)
+            const prices = cursor.scales
+            if (refreshCursor) refreshSelection(refreshCursor.emit, refreshCursor.delay)
+            // A selection refresh usually recalculates the prices too.
+            if (cursor.scales === prices) updateCursorPrices()
             events.emit('update-pane', layout) // Update all panes
             events.emitSpec('botbar', 'update-bb', layout)
             if (remake) events.emit('remake-grid')

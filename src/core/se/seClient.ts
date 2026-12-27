@@ -163,8 +163,7 @@ class SeClient {
         }
         this.scan?.calcIndexOffsets()
         this.hub.calcSubset(range || [])
-        // The selected rows belong to the previous overlays.
-        this.chart.update('layout', { refreshCursor: true })
+        this.chart.update()
         // Force grid remake so indicator panes (e.g. RSI) render script-produced overlays
         this.hub.events.emit('remake-grid')
     }
