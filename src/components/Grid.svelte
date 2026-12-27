@@ -49,7 +49,7 @@
         events.on(`${subscriptionId}:remake-grid`, make)
         events.on(`${subscriptionId}:propagate`, propagate)
         events.on(`${subscriptionId}:run-grid-task`, onTask)
-        events.on(`${subscriptionId}:replace-range`, e => input?.replaceRange(e.range, e.shift))
+        events.on(`${subscriptionId}:update-view`, view => input?.updateView(view))
         events.on(`${subscriptionId}:scroll-lock`, flag => (scrollLocked = flag))
         return () => {
             events.off(subscriptionId)
@@ -86,9 +86,9 @@
 
         // console.log(`Grid ${id} re-made`)
 
-        // A refresh resets drawing tools and their scroll lock. End their drag
+        // A refresh resets drawing tools and their scroll lock. End their press
         // too, or the rest of it would move the chart.
-        if (scrollLocked && !meta.scrollLock) {
+        if (input?.toolPress || (scrollLocked && !meta.scrollLock)) {
             scrollLocked = false
             detachInputs()
         }

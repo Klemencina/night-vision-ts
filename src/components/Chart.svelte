@@ -70,9 +70,10 @@
     let chartRR = $state(0)
     let renderedPaneIds = ''
     let layout = $state.raw(null)
-    // Overlay of the open settings window. Kept here because a data refresh
-    // rebuilds the legend, and new panes rebuild everything below.
+    // Overlay and script type of the open settings window. Kept here because a
+    // data refresh rebuilds the legend, and new panes rebuild everything below.
     let settingsOverlay = $state.raw(null)
+    let settingsType
 
     let updateRaf = null
     let initialization = Promise.resolve()
@@ -102,7 +103,7 @@
         events.on('chart:update-layout', update)
         events.on('chart:update-crosshair', () => update({ layout: false, cursorOnly: true }, false))
         events.on('chart:full-update', fullUpdate)
-        events.on('chart:open-settings', overlay => (settingsOverlay = overlay))
+        events.on('chart:open-settings', openSettings)
         return () => {
             // Clean-up event listeners on 'chart' component
             events.off('chart')
@@ -332,18 +333,27 @@
     // During a recalculation the script can exist without an overlay.
     function refreshSettings() {
         const { prod } = settingsOverlay
+        const script = findScript(prod)
         const current = hub.allOverlays().find(ov => ov.prod === prod)
-        if (current) settingsOverlay = current
-        else if (!hub.panes().some(pane => pane.scripts?.some(s => s.uuid === prod))) {
-            settingsOverlay = null
-        }
+        if (script?.type !== settingsType || (!script && !current)) settingsOverlay = null
+        else if (current) settingsOverlay = current
+    }
+
+    function openSettings(overlay) {
+        settingsOverlay = overlay
+        settingsType = findScript(overlay.prod)?.type
+    }
+
+    function findScript(uuid) {
+        return hub.panes().flatMap(pane => pane.scripts || []).find(s => s.uuid === uuid)
     }
 
     // Refresh overlay instances and layout while preserving indicator history.
     export function refreshPresentation(opt = {}) {
         if (disposed) return
         if (opt.resetRange) {
-            replaceRange(scan.defaultRange())
+            rangeUpdate(scan.defaultRange())
+            updatePointers()
             hub.updateRange(range)
         }
         // Overlay constructors can capture props and register metadata.
@@ -358,15 +368,22 @@
     // TODO: update only panes with overlay changes.
     export async function fullUpdate(opt = {}) {
         if (disposed) return
+        // Its fields must not reach an indicator of another type
+        if (settingsOverlay) refreshSettings()
         let prevIbMode = scan.ibMode
         interval = scan.detectInterval()
         timeFrame = scan.getTimeframe()
         let ibc = scan.ibMode !== prevIbMode
         if (!range.length || opt.resetRange || ibc) {
-            replaceRange(scan.defaultRange())
+            rangeUpdate(scan.defaultRange())
         }
+        let shift
         // History prepends shift bar indices while keeping the same candles visible.
-        if (opt.range) replaceRange(opt.range, opt.range[0] - range[0])
+        if (opt.range) {
+            shift = opt.range[0] - range[0]
+            rangeUpdate(opt.range)
+        }
+        updatePointers(shift)
         scan.calcIndexOffsets()
         hub.calcSubset(range)
         hub.init(hub.data)
@@ -395,9 +412,8 @@
     }
 
     // Pointers hold the range array and may be in the middle of a drag
-    function replaceRange($range, shift) {
-        rangeUpdate($range)
-        events.emit('replace-range', { range: $range, shift })
+    function updatePointers(shift) {
+        events.emit('update-view', { range, interval, timeFrame, shift })
     }
 </script>
 

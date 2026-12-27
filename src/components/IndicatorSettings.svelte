@@ -7,7 +7,7 @@
     import Scripts from '../core/scripts'
     import SeClient from '../core/se/seClient'
 
-    let { props, overlay = null, paneId = null, onClose } = $props()
+    let { props, overlay = null, onClose } = $props()
     let chartId = untrack(() => props.id)
 
     let hub = DataHub.instance(chartId)
