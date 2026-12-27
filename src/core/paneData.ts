@@ -1,5 +1,5 @@
 import type { Overlay, Pane, Script } from './dataHub'
-import { copySeries, type Candle } from './candleData'
+import { copySeries, validateCandle, type Candle } from './candleData'
 
 /** A UUID, or a zero-based position resolved when the queued operation runs. */
 export type DataTarget = string | number
@@ -54,6 +54,24 @@ function fields(value: unknown, allowed: string[], label: string): asserts value
 }
 
 export function copyOverlay(input: OverlayPatch, required = false): Overlay {
+    validateOverlayFields(input, required)
+    if (input.data) validateOverlayData(input.type, input.data)
+    return structuredClone(input) as Overlay
+}
+
+/** jsonCopy produces plain arrays with own data properties, even for proxied input. */
+export function validateSavedOverlay(input: OverlayInput): void {
+    if (!input.data || (input.type !== 'Candles' && input.type !== 'CandlesPlus')) {
+        copyOverlay(input, true)
+        return
+    }
+    validateOverlayFields(input, true)
+    for (const row of input.data) validateCandle(row as Candle)
+    // Deep metadata can exceed the structured clone depth limit even after JSON validation.
+    structuredClone({ ...input, data: [] })
+}
+
+function validateOverlayFields(input: OverlayPatch, required: boolean): void {
     fields(input, ['type', 'name', 'main', 'data', 'settings', 'props'], 'overlay')
     if (required || 'type' in input) {
         if (typeof input.type !== 'string' || !input.type.trim()) {
@@ -76,8 +94,6 @@ export function copyOverlay(input: OverlayPatch, required = false): Overlay {
             previous = row[0]
         }
     }
-    if (input.data) validateOverlayData(input.type, input.data)
-    return structuredClone(input) as Overlay
 }
 
 export function copyOverlayPoint(row: OverlayRow): unknown[] {

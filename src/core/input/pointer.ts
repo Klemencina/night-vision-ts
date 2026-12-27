@@ -99,7 +99,6 @@ export default class Input {
     pinch: Pinch | null
     fade?: FrameAnimation
     trackpad?: boolean
-    touchRafId: number | null
     pendingPan?: { x: number; y: number }
     pendingPinchScale?: number
     private disposed = false
@@ -122,7 +121,6 @@ export default class Input {
         this.deltas = 0
         this.drug = null
         this.pinch = null
-        this.touchRafId = null
         this.pendingPan = undefined
         this.pendingPinchScale = undefined
     }
@@ -437,27 +435,22 @@ export default class Input {
 
     scheduleTouchRangeUpdate(): void {
         if (this.disposed) return
-        if (this.touchRafId !== null) return
-        this.touchRafId = requestAnimationFrame(() => {
-            this.touchRafId = null
-            if (this.disposed) return
-            this.flushTouchRangeUpdate()
-        })
+        this.events.emitSpec('chart', 'schedule-input', this.flushTouchRangeUpdate)
     }
 
-    flushTouchRangeUpdate(): void {
-        let updated = false
-        if (this.pendingPan && this.drug) {
-            updated = this.mousedrag(this.pendingPan.x, this.pendingPan.y, true) || updated
-        }
-        if (this.pendingPinchScale !== undefined && this.pinch) {
-            updated = this.pinchZoom(this.pendingPinchScale, true) || updated
-        }
-        if (updated) {
-            this.changeRange()
-        }
+    flushTouchRangeUpdate = (): void => {
+        if (this.disposed) return
+        const { pendingPan, pendingPinchScale } = this
         this.pendingPan = undefined
         this.pendingPinchScale = undefined
+        let updated = false
+        if (pendingPan && this.drug) {
+            updated = this.mousedrag(pendingPan.x, pendingPan.y, true)
+        }
+        if (pendingPinchScale !== undefined && this.pinch) {
+            updated = this.pinchZoom(pendingPinchScale, true) || updated
+        }
+        if (updated) this.changeRange()
     }
 
     calcOffset(): void {
@@ -654,10 +647,6 @@ export default class Input {
         this.fade = undefined
         for (const timer of this.timers) clearTimeout(timer)
         this.timers.clear()
-        if (this.touchRafId !== null) {
-            cancelAnimationFrame(this.touchRafId)
-            this.touchRafId = null
-        }
         this.pendingPan = undefined
         this.pendingPinchScale = undefined
         this.drug = null

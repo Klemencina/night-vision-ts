@@ -303,9 +303,12 @@ export default {
         if (m.width === 0) {
             const doc = document
             const id = 'nvjs-measure-text'
-            let el = doc.getElementById(id)
+            // The chart can be in a shadow root or another document
+            const root = ctx.canvas?.getRootNode?.()
+            const scope = root && 'getElementById' in root ? (root as Document | ShadowRoot) : doc
+            let el = scope.getElementById(id)
             if (!el) {
-                let base = doc.getElementById(nvId)
+                let base = scope.getElementById(nvId)
                 if (!base) return m
                 el = doc.createElement('div')
                 el.id = id
@@ -465,10 +468,22 @@ export default {
         let offset = 0
         let matches = 0
         let consistent = true
+        // Estimate how many main rows lie between overlay points.
+        const stride = Math.floor(mainTs.length / ts.length)
         while (i < mainTs.length && j < ts.length) {
             const mainTime = mainTs[i][0]
             const time = ts[j][0]
             if (mainTime < time) {
+                // Sorted timestamps make the jump safe even with irregular gaps.
+                // Landing on an equal timestamp keeps the last duplicate in play.
+                const probe = i + stride - 1
+                if (stride > 2 && probe < mainTs.length) {
+                    const candidate = mainTs[probe]?.[0]
+                    if (Number.isFinite(candidate) && candidate >= mainTime && candidate <= time) {
+                        i = probe
+                        continue
+                    }
+                }
                 i++
             } else if (time < mainTime) {
                 j++

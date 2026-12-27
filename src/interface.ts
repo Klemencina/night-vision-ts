@@ -27,9 +27,15 @@ export type { ChartState, ChartStateOptions, SavedPane, SavedOverlay, SavedIndic
 export type { HistoryLoader, HistoryLoadingOptions, HistoryPage, HistoryRequest } from './core/historyLoader'
 export type { IndicatorInput, IndicatorPatch, DataTarget, DataUpdateOptions, OverlayInput, OverlayPatch, OverlayRow, PaneInput, PanePatch } from './core/paneData'
 
+interface FullUpdateOptions extends SetSeriesOptions {
+    range?: [number, number]
+    series?: 'replace' | 'prepend'
+    edit?: boolean | 'batch'
+}
+
 interface DataChart {
     whenReady(): Promise<void>
-    fullUpdate(options: SetSeriesOptions & { range?: [number, number] }): Promise<void>
+    fullUpdate(options: FullUpdateOptions): Promise<void>
     refreshPresentation(options: SetSeriesOptions): void
 }
 
@@ -59,6 +65,9 @@ export interface Colors {
 }
 
 export interface ChartConfig {
+    DEFER_CANDLE_REDRAWS?: boolean
+    /** Draw candles while large history changes recalculate built-in indicators. Default false. */
+    CANDLES_FIRST?: boolean
     DEFAULT_LEN?: number
     MINIMUM_LEN?: number
     TOOLBAR?: number
@@ -100,6 +109,7 @@ class NightVision {
     private _scriptsReady: Promise<unknown>
     private _resizeCleanup: (() => void) | null = null
     private _timers = new Set<ReturnType<typeof setTimeout>>()
+    private _backlog?: { pending: number, candlesOnly: boolean }
     private _dataQueue: Promise<void> = Promise.resolve()
     private _history: HistoryLoading | null = null
     private _historyRevision = 0
@@ -281,7 +291,8 @@ class NightVision {
         if (this._props.indexBased !== undefined) {
             this._data.indexBased = this._props.indexBased
         }
-        this.update('full')
+        if (this.config?.CANDLES_FIRST === true) this.update('full', { series: 'replace' })
+        else this.update('full')
         this._defer(() => this._history?.check())
     }
 
@@ -540,7 +551,8 @@ class NightVision {
             this._assertActive()
             if (this._data !== original) throw new DOMException('Chart data changed during the batch', 'AbortError')
             const range = this._copyRange()
-            const updateOptions: SetSeriesOptions & { range?: [number, number] } = { resetRange }
+            const updateOptions: SetSeriesOptions & { range?: [number, number], edit?: 'batch' } = { resetRange }
+            if (draft.sourceKept) updateOptions.edit = 'batch'
             if (!resetRange && range && original.indexBased && draft.prepended) {
                 updateOptions.range = [range[0] + draft.prepended, range[1] + draft.prepended]
             }
@@ -573,7 +585,9 @@ class NightVision {
             this._invalidateHistory()
             const overlay = this._candleOverlay()
             overlay.data = data
-            await chart.fullUpdate({ resetRange })
+            const options: FullUpdateOptions = { resetRange }
+            if (this.config?.CANDLES_FIRST === true) options.series = 'replace'
+            await chart.fullUpdate(options)
             this._history?.check()
         })
     }
@@ -600,7 +614,8 @@ class NightVision {
             data.length = length + added
             for (let i = length - 1; i >= 0; i--) data[i + added] = data[i]
             for (let i = 0; i < added; i++) data[i] = rows[i]
-            const options: SetSeriesOptions & { range?: [number, number] } = { resetRange: false }
+            const options: FullUpdateOptions = { resetRange: false }
+            if (this.config?.CANDLES_FIRST === true) options.series = 'prepend'
             if (range && this._data.indexBased && length) {
                 options.range = [range[0] + added, range[1] + added]
             }
@@ -665,7 +680,13 @@ class NightVision {
     /** Replace the latest candle at the same timestamp, or append a newer candle. */
     async updateCandle(row: Candle): Promise<void> {
         this._assertActive()
-        const candle = copyCandle(row)
+        let candle: number[]
+        try {
+            candle = copyCandle(row)
+        } catch (error) {
+            if (this._backlog) this._backlog.candlesOnly = false
+            throw error
+        }
         return this._queueData(async chart => {
             const overlay = this._candleOverlay()
             const data = overlay.data || (overlay.data = [])
@@ -679,8 +700,9 @@ class NightVision {
 
             // Rebuild the timeframe and worker state when starting an empty series.
             if (previousLength < 2) await chart.fullUpdate({ resetRange: !this.range?.length })
+            else if (this._backlog && !this._scripts.length) await this.se.updateData(this._backlog)
             else await this.se.updateData()
-        })
+        }, true)
     }
 
     /** Append a pane and return its stable UUID. */
@@ -867,7 +889,7 @@ class NightVision {
             // Derived overlays cannot keep a removed source series alive.
             for (const pane of panes) pane.overlays = []
         }
-        await chart.fullUpdate({ resetRange })
+        await chart.fullUpdate({ resetRange, edit: true })
         this._history?.check()
     }
 
@@ -914,7 +936,7 @@ class NightVision {
         }
     }
 
-    private _queueData<T>(operation: (chart: DataChart) => Promise<T>): Promise<T> {
+    private _queueData<T>(operation: (chart: DataChart) => Promise<T>, candle = false): Promise<T> {
         const pending = this._dataQueue.then(async () => {
             const chart = await this._readyChart()
             const result = await operation(chart)
@@ -923,7 +945,21 @@ class NightVision {
             return result
         })
         // A rejected request must not prevent later valid updates.
-        this._dataQueue = pending.then(() => {}, () => {})
+        if (this.config?.DEFER_CANDLE_REDRAWS !== true) {
+            if (this._backlog) this._backlog.candlesOnly = false
+            this._dataQueue = pending.then(() => {}, () => {})
+            return pending
+        }
+        const backlog = this._backlog ??= { pending: 0, candlesOnly: true }
+        backlog.pending++
+        backlog.candlesOnly &&= candle
+        const finish = () => {
+            if (--backlog.pending === 0) this._backlog = undefined
+        }
+        this._dataQueue = pending.then(finish, () => {
+            backlog.candlesOnly = false
+            finish()
+        })
         return pending
     }
 

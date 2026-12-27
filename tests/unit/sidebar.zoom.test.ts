@@ -18,7 +18,7 @@ vi.mock('hammerjs', () => ({
 }))
 vi.mock('../../src/core/metaHub', () => ({ default: { instance: () => ({ yTransforms: [] }) } }))
 vi.mock('../../src/stuff/dprCanvas', () => ({ default: {
-    setup: (id: string) => [document.getElementById(id), {}], resize: () => false
+    setup: (canvas: HTMLCanvasElement) => [canvas, {}], resize: () => false
 } }))
 vi.mock('../../src/core/primitives/sidebar', () => ({ default: { body() {}, panel() {} } }))
 

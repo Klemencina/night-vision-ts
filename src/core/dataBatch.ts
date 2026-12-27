@@ -21,6 +21,7 @@ export default class DataBatch {
     private active = true
     private copiedRows = new WeakSet<any[]>()
     private initialMain: Overlay | undefined
+    private initialSource: unknown[]
 
     constructor(data: Data, private validateIndicator: (type: string | undefined) => void, scan: DataScanner) {
         this.data = { ...data, panes: (data.panes || []).map(pane => ({
@@ -36,6 +37,14 @@ export default class DataBatch {
             }))
         })) }
         this.initialMain = this.main()
+        this.initialSource = [this.initialMain?.type, this.initialMain?.data]
+    }
+
+    // Candle edits always give the draft a new array.
+    get sourceKept(): boolean {
+        const main = this.main()
+        return !!main && main === this.initialMain && main.type === this.initialSource[0] &&
+            main.data === this.initialSource[1]
     }
 
     close(): void { this.active = false }

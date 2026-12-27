@@ -7,6 +7,8 @@
     import { onMount, onDestroy, untrack } from 'svelte'
     import Events from '../../core/events'
     import dpr from '../../stuff/dprCanvas'
+    import whenAttached from '../../stuff/whenAttached'
+    import { copyInputs, layersBelowTools, sameInputs } from '../../core/cursorCache'
 
     let { id, props = {}, rr = {}, layout: initialLayout = {} } = $props()
 
@@ -15,7 +17,9 @@
     let layout = $state.raw(untrack(() => initialLayout))
     let disposed = false
     let setupFrame = null
+    let waiting = null // Observer of a canvas outside the document
     let attachFrame = null
+    let skipped = false // No size or not attached at the first setup
     // Limit the extra bitmap to 32 MiB of RGBA pixels per renderer.
     const maxCachePixels = 8 * 1024 * 1024
     let cacheCanvas = null
@@ -23,6 +27,9 @@
     let cachedLayers = null
     let cachedLayout = null
     let cachedStates = []
+    let cachedInputs = null
+    let toolLayers = [] // Reused layers of a pane with a drawing tool
+    let toolsRejected = false // Draw everything until the next update
 
     let rrUpdId = $derived(`rr-${id}-${rr.id}`)
     let gridUpdId = $derived(`grid-${id}`)
@@ -58,17 +65,22 @@
         }
     })
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let input = $state(null) // Input attacher to the renderer
 
     onMount(() => {
         document.addEventListener('visibilitychange', invalidateCache)
-        scheduleSetup()
+        if (layout.drawOnMount) {
+            setup()
+            update()
+        } else scheduleSetup()
     })
 
     onDestroy(() => {
         disposed = true
+        waiting?.disconnect()
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
         document.removeEventListener('visibilitychange', invalidateCache)
@@ -77,7 +89,7 @@
     })
 
     function scheduleSetup() {
-        if (disposed || setupFrame !== null) return
+        if (disposed || waiting || setupFrame !== null) return
         setupFrame = requestAnimationFrame(() => {
             setupFrame = null
             if (!disposed) setup()
@@ -97,7 +109,8 @@
             if (attachFrame !== null) return
             attachFrame = requestAnimationFrame(() => {
                 attachFrame = null
-                if (!disposed && input === $input) attach($input)
+                // An empty grid has no canvas yet, setup() attaches the input later
+                if (!disposed && canvas && input === $input) attach($input)
             })
             return
         }
@@ -133,15 +146,28 @@
 
     function setup() {
         if (disposed) return
-        if (!layout.width || !layout.height) return
-        let result = dpr.setup(canvasId, layout.width, layout.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
+        if (!layout.width || !layout.height) {
+            skipped = true
             return
         }
-        ;[canvas, ctx] = result
-        //update()
+        waiting = whenAttached(element, () => {
+            waiting = null
+            setup()
+        })
+        if (waiting) {
+            skipped = true
+            return
+        }
+        ;[canvas, ctx] = dpr.setup(element, layout.width, layout.height)
+        canvas.addEventListener('contextrestored', invalidateCache)
+        // Updates and input that came before the canvas was ready
+        if (skipped) {
+            update()
+            // Sidebars show the values tracked by the grid layers
+            events.emitSpec(`sb-${id}-left`, 'update-sb', layout)
+            events.emitSpec(`sb-${id}-right`, 'update-sb', layout)
+        }
+        if (input && attachFrame === null) attach(input)
     }
 
     function updateCursor($layout = layout) {
@@ -154,15 +180,21 @@
 
         if (!ctx || !layout) return
         const resized = dpr.resize(canvas, ctx, layout.width, layout.height)
-        if (!cursorOnly || resized) invalidateCache()
+        if (!cursorOnly || resized) {
+            invalidateCache()
+            toolsRejected = false
+        }
         const prefix = cacheablePrefix()
         if (!prefix) releaseCache()
 
         let start = 0
+        let inputs = null
         if (prefix && cursorOnly && cacheMatches()) {
             restoreCache(prefix)
             start = prefix
         } else {
+            // Copy before drawing, so a value that changes in between is noticed.
+            if (cursorOnly && toolLayers.length) inputs = copyInputs(toolLayers, props)
             ctx.clearRect(0, 0, layout.width, layout.height)
         }
         let cacheable = true
@@ -171,10 +203,13 @@
             // Pans, zooms and ticks invalidate the bitmap on every frame.
             // Save it only when the cursor starts moving over a stable view.
             if (cursorOnly && prefix && i + 1 === prefix) {
-                if (cacheable) captureCache()
+                if (cacheable) captureCache(inputs)
             }
         }
-        if (!cacheable) invalidateCache()
+        if (!cacheable) {
+            invalidateCache()
+            toolsRejected ||= toolLayers.length > 0
+        }
 
         // TODO: css thing didn't work, coz canvas draws
         // through the border somehow. See Pane.svelte
@@ -198,9 +233,25 @@
     }
 
     function cacheablePrefix() {
+        toolLayers = []
         if (!canvas.width || !canvas.height || canvas.width * canvas.height > maxCachePixels) {
             return 0
         }
+        const prefix = staticPrefix()
+        // Under the drawing tools, limit the bitmaps of all panes together.
+        const scale = canvas.width / layout.width
+        if (prefix || toolsRejected ||
+            props.width * props.height * scale * scale > maxCachePixels) return prefix
+        toolLayers = layersBelowTools(rr.layers)
+        if (cachedInputs && toolLayers.length && !sameInputs(toolLayers, props, cachedInputs)) {
+            // Data edited in place. Its owner may keep editing it.
+            toolsRejected = true
+            toolLayers = []
+        }
+        return toolLayers.length
+    }
+
+    function staticPrefix() {
         let prefix = 0
         let dynamic = false
         let visibleData = false
@@ -221,6 +272,7 @@
 
     function cacheMatches() {
         if (!cacheCanvas || cachedLayers !== rr.layers || cachedLayout !== layout ||
+            cacheContext.isContextLost?.() ||
             cacheCanvas.width !== canvas.width || cacheCanvas.height !== canvas.height ||
             cachedStates.length !== rr.layers.length) return false
         for (let i = 0; i < rr.layers.length; i++) {
@@ -269,12 +321,18 @@
         ctx.drawImage(cacheCanvas, left, top, width, height, left, top, width, height)
     }
 
-    function captureCache() {
+    function captureCache(inputs) {
+        if (toolLayers.length && !inputs) {
+            toolsRejected = true
+            releaseCache()
+            return
+        }
         if (!cacheCanvas) {
             cacheCanvas = document.createElement('canvas')
             cacheContext = cacheCanvas.getContext('2d')
+            cacheCanvas.addEventListener('contextlost', invalidateCache)
         }
-        if (!cacheContext) {
+        if (!cacheContext || cacheContext.isContextLost?.()) {
             releaseCache()
             return
         }
@@ -282,6 +340,7 @@
         if (cacheCanvas.height !== canvas.height) cacheCanvas.height = canvas.height
         cacheContext.globalCompositeOperation = 'copy'
         cacheContext.drawImage(canvas, 0, 0)
+        cachedInputs = inputs
         cachedLayers = rr.layers
         cachedLayout = layout
         cachedStates = rr.layers.map(layer => ({
@@ -298,6 +357,7 @@
         cachedLayers = null
         cachedLayout = null
         cachedStates = []
+        cachedInputs = null
     }
 
     function releaseCache() {
@@ -328,7 +388,8 @@
 
     // TODO: potential performance improvement
     function resizeWatch() {
-        if (disposed || !canvas) return
+        if (disposed) return
+        if (!canvas) return scheduleSetup()
         if (dpr.resize(canvas, ctx, layout.width, layout.height)) {
             update()
         }
@@ -336,7 +397,7 @@
 </script>
 
 <div id={rrId} style={rrStyle} class="nvjs-canvas-rendrer">
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
 </div>
 
 <style>

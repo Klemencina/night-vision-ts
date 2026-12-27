@@ -40,7 +40,10 @@ Use the pane and overlay methods below for other overlay types and structural ch
 setSeries(rows: readonly Candle[], options?: SetSeriesOptions): Promise<void>
 ```
 
-Replaces the main candle data and recalculates indicators over the entire series.
+Replaces the main candle data and refreshes indicators. When only the last candle
+changes or new candles arrive, the worker can reuse built-in indicator results
+after checking the history and indicator definitions. Earlier corrections require
+a full recalculation.
 Rows must have strictly increasing timestamps. Duplicate or out-of-order timestamps
 reject the request before any data changes. The method copies the array and each
 row when called, so later changes to the supplied arrays do not affect the chart.
@@ -78,6 +81,15 @@ first candle, then establishes the timeframe when the second arrives. To display
 a single time-based candle immediately, configure the main overlay's
 `settings.timeFrame`.
 
+`$chart-pre-update` and `$chart-update` fire per emitted redraw. Several ticks can
+share a frame. Awaiting `updateCandle()` waits for data and indicators, and
+the browser paints the canvas separately.
+
+For a feed that outruns expensive redraws, you can enable
+[`config.DEFER_CANDLE_REDRAWS`](./chart-config.md#config-defer-candle-redraws).
+It defaults to `false`. With it enabled, an awaited tick may appear one or more
+frames later while others are queued, and listeners may receive fewer events.
+
 Updates preserve the current view. Call `chart.scroll()` after an update if you want
 the existing follow-latest behavior.
 
@@ -108,7 +120,7 @@ callback discards the draft. Arrays are copied only when an edit changes their r
 unchanged series retain their arrays. Once the draft is applied, worker failures
 reject the batch and leave the edited data available for inspection or retry.
 
-Candle or structural edits cause one full indicator recalculation. Presentation and
+Candle or structural edits refresh indicators once. Presentation and
 auxiliary-point edits refresh once without running indicators. Empty batches do not
 refresh. Batches share the normal data queue, so other API edits run before or after
 the entire batch. The scoped editor cannot be used after its callback finishes.

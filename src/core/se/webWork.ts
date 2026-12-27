@@ -2,7 +2,7 @@
 
 import Utils from '../../stuff/utils'
 import ScriptWorker from './worker?worker&inline'
-import { packRows, unpackRows } from './rowTransfer'
+import { packCandles, unpackRows } from './rowTransfer'
 
 // Deep clone to unwrap any Proxy objects (Svelte 5 $state)
 function unwrapProxy(obj: unknown): unknown {
@@ -24,12 +24,15 @@ interface PendingTask {
 }
 
 interface Message {
+    revision?: number
     type: string
     id: string
     data: unknown
 }
 
 class WebWork {
+    revision = 0
+    libraryRevision = 0
     chart: unknown
     tasks: { [id: string]: PendingTask }
     onevent: (e: MessageEvent) => void
@@ -44,6 +47,7 @@ class WebWork {
     }
 
     start(): void {
+        this.revision++
         this.dispose(new DOMException('Worker restarted', 'AbortError'))
         const worker = this.worker = new ScriptWorker()
         worker.onmessage = e => {
@@ -69,9 +73,16 @@ class WebWork {
         if (!this.worker) {
             throw new Error(`Worker is not running; cannot execute "${msg.type}"`)
         }
+        if (msg.type !== 'scripts-ready') msg.revision = ++this.revision
+        if (msg.type === 'upload-scripts') this.libraryRevision = this.revision
+        if (msg.type === 'edit-scripts' || msg.type === 'update-data' && (msg.data as any)?.history) {
+            const { history } = msg.data as { history: { values: Float64Array } }
+            this.worker.postMessage(unwrapProxy(msg), [history.values.buffer])
+            return
+        }
         if (msg.type === 'upload-data' && !txKeys) {
             const data = msg.data as { dss?: { ohlcv?: unknown } }
-            const packed = packRows(data?.dss?.ohlcv)
+            const packed = packCandles(data?.dss?.ohlcv)
             if (packed) {
                 const upload = { ...data, dss: { ...data.dss, ohlcv: packed } }
                 this.worker.postMessage(unwrapProxy({ ...msg, data: upload }), [packed.values.buffer])
@@ -152,6 +163,7 @@ class WebWork {
     }
 
     private dispose(error: Error): void {
+        this.libraryRevision = 0
         if (this.worker) {
             this.worker.onmessage = null
             this.worker.onerror = null

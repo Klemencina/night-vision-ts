@@ -322,8 +322,9 @@ calc(src) => src.close
 })
 
 describe('main candle API queue', () => {
-    function createChart() {
+    function createChart(config = {}) {
         const chart = new NightVision(document.createElement('div'), {
+            config,
             data: { panes: [{ overlays: [{
                 type: 'Candles', main: true,
                 data: [[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]]
@@ -564,6 +565,33 @@ describe('main candle API queue', () => {
         } finally { chart.destroy() }
     })
 
+    it('keeps candle updates untagged by default', async () => {
+        const { chart } = createChart()
+        const update = vi.spyOn(chart.se, 'updateData').mockResolvedValue()
+        try {
+            await Promise.all([1, 2, 1].map(close => chart.updateCandle([60000, 1, 2, 0, close])))
+            expect(update.mock.calls).toEqual([[], [], []])
+        } finally { chart.destroy() }
+    })
+
+    it('stops deferring a failed burst and starts the next burst independently', async () => {
+        const { chart } = createChart({ DEFER_CANDLE_REDRAWS: true })
+        const tick = () => chart.updateCandle([60000, 1, 2, 0, 1])
+        const update = vi.spyOn(chart.se, 'updateData')
+            .mockResolvedValue()
+            .mockResolvedValueOnce()
+            .mockRejectedValueOnce(new Error('worker failed'))
+        try {
+            const results = await Promise.allSettled([tick(), tick(), tick()])
+            expect(results.map(x => x.status)).toEqual(['fulfilled', 'rejected', 'fulfilled'])
+            const burst = update.mock.calls[0][0]
+            expect(burst).toEqual({ pending: 0, candlesOnly: false })
+            expect(update.mock.calls[2][0]).toBe(burst)
+            await tick()
+            expect(update.mock.calls[3][0]).toEqual({ pending: 0, candlesOnly: true })
+        } finally { chart.destroy() }
+    })
+
     it('does not poison the queue after rejecting an old timestamp', async () => {
         const { chart } = createChart()
         vi.spyOn(chart.se, 'updateData').mockResolvedValue()
@@ -680,6 +708,28 @@ describe('pane and overlay API queue', () => {
             expect(chart.data.panes![1]).toMatchObject({ uuid: ids.pane, scripts: [{ uuid: ids.indicator }] })
             expect(chart.data.panes![1].overlays![0]).toMatchObject({ uuid: ids.overlay, data: [[0, 1], [60000, 3]] })
             expect(originalRows).toHaveLength(2)
+        } finally { chart.destroy() }
+    })
+
+    it('offers verified reuse only to batches that keep the main candles', async () => {
+        const { chart, controller } = createChart()
+        const rows = [[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]] as [number, number, number, number, number][]
+        const spline = await chart.addOverlay(0, { type: 'Spline', data: [[0, 1]] })
+        const hint = async (edit: (batch: import('../../src/core/dataBatch').ChartBatch) => void) => {
+            controller.fullUpdate.mockClear()
+            await chart.batch(edit)
+            return (controller.fullUpdate.mock.calls[0][0] as { edit?: unknown }).edit
+        }
+        try {
+            expect(await hint(b => { b.addPane() })).toBe('batch')
+            expect(await hint(b => { b.addIndicator(0, { type: 'RSI' }) })).toBe('batch')
+            expect(await hint(b => { b.updateOverlay(0, spline, { data: [[0, 5]] }) })).toBe('batch')
+            expect(await hint(b => { b.addPane(); b.updateCandle([60000, 1, 2, 0, 2]) })).toBeUndefined()
+            expect(await hint(b => { b.addPane(); b.setSeries(rows) })).toBeUndefined()
+            expect(await hint(b => { b.addPane(); b.prependSeries([[-60000, 1, 2, 0, 1]]) })).toBeUndefined()
+            expect(await hint(b => { b.updateOverlay(0, 0, { type: 'CandlesPlus' }) })).toBeUndefined()
+            expect(await hint(b => { b.updateOverlay(0, 0, { data: rows }) })).toBeUndefined()
+            expect(await hint(b => { b.updateOverlay(0, spline, { main: true }) })).toBeUndefined()
         } finally { chart.destroy() }
     })
 
@@ -825,7 +875,7 @@ describe('pane and overlay API queue', () => {
             expect(pane.uuid).toBe(paneId)
             expect(pane.overlays![0].uuid).toBe(overlayId)
             expect(pane.overlays![0].name).toBe('survives')
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false, edit: true })
         } finally { ready(); chart.destroy() }
     })
 
@@ -847,7 +897,7 @@ describe('pane and overlay API queue', () => {
             expect(overlay.props).toMatchObject({ color: 'blue', lineWidth: 2 })
             expect(overlay.data).toEqual(data)
             expect(overlay.data).not.toBe(data)
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: true })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: true, edit: true })
             await chart.removeOverlay(0, id)
             expect(chart.hub.mainOv!.type).toBe('Candles')
         } finally { chart.destroy() }
@@ -975,7 +1025,7 @@ describe('pane and overlay API queue', () => {
             await chart.removeIndicator(0, first)
             await chart.updateIndicator(0, second, { props: { length: 7 } })
             expect(chart.data.panes![0].scripts![0]).toMatchObject({ uuid: second, props: { length: 7 } })
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false, edit: true })
         } finally { chart.destroy() }
     })
 

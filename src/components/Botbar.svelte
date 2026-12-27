@@ -10,6 +10,7 @@
     import Events from '../core/events'
     import DataHub from '../core/dataHub'
     import dpr from '../stuff/dprCanvas'
+    import whenAttached from '../stuff/whenAttached'
     import Utils from '../stuff/utils'
     import bb from '../core/primitives/botbar'
 
@@ -23,6 +24,7 @@
     let events = Events.instance(chartId)
     let disposed = false
     let setupFrame = null
+    let waiting = null // Observer of a canvas outside the document
 
     let showPanel = $state(true)
 
@@ -41,11 +43,12 @@
     height: ${(layout.botbar || {}).height}px;
 `)
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let mc = $state(null) // Hammer manager for time-scale zoom
     let dragState = $state(null) // { x } for horizontal pan
-    let rafPending = $state(null) // requestAnimationFrame id for throttled range-changed
+    let rangePending = false
 
     let width = $derived((layout.botbar || {}).width)
 
@@ -61,17 +64,16 @@
     })
     onDestroy(() => {
         disposed = true
+        waiting?.disconnect()
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
-        if (rafPending != null) cancelAnimationFrame(rafPending)
-        rafPending = null
         if (mc) mc.destroy()
         mc = null
         dragState = null
     })
 
     function scheduleSetup() {
-        if (disposed || setupFrame !== null) return
+        if (disposed || waiting || setupFrame !== null) return
         setupFrame = requestAnimationFrame(() => {
             setupFrame = null
             if (!disposed) setup()
@@ -82,13 +84,12 @@
         if (disposed) return
         let botbar = layout.botbar
         if (!botbar) return
-        let result = dpr.setup(canvasId, botbar.width, botbar.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
-            return
-        }
-        ;[canvas, ctx] = result
+        waiting = whenAttached(element, () => {
+            waiting = null
+            setup()
+        })
+        if (waiting) return
+        ;[canvas, ctx] = dpr.setup(element, botbar.width, botbar.height)
         update()
         setupTimeScaleZoom().catch(error => {
             if (!disposed) console.warn('Time scale setup failed:', error)
@@ -113,10 +114,9 @@
         })
 
         function flushRangeChange() {
-            rafPending = null
-            if (disposed) return
+            if (disposed || !rangePending) return
+            rangePending = false
             events.emit('range-changed', props.range)
-            update()
         }
 
         mc.on('panmove', event => {
@@ -150,17 +150,12 @@
             let tMin = mainLayout.ti(data[l][0], l) - interval * 5.5
             props.range[0] = Utils.clamp(r0, -Infinity, tMin)
 
-            // Throttle: emit at most once per frame to avoid layout thrashing
-            if (rafPending == null) {
-                rafPending = requestAnimationFrame(flushRangeChange)
-            }
+            rangePending = true
+            events.emitSpec('chart', 'schedule-input', flushRangeChange)
         })
 
         mc.on('panend', () => {
-            if (rafPending != null) {
-                cancelAnimationFrame(rafPending)
-                flushRangeChange()
-            }
+            flushRangeChange()
             dragState = null
         })
 
@@ -212,7 +207,7 @@
 </script>
 
 <div class="nvjs-botbar" id={bbId} style={bbStyle}>
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
 </div>
 
 <style>

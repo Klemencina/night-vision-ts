@@ -1,3 +1,13 @@
+## Unreleased
+
+* Added `config.DEFER_CANDLE_REDRAWS`, off by default. Enable it to let a
+  busy candle feed catch up between expensive redraws. Chart update events
+  fire per redraw, so enabling this can reduce event counts. An awaited tick
+  can appear a frame or more later while others are queued.
+* Added the optional `CANDLES_FIRST` setting to show candles while built-in
+  indicators recalculate on large series replacements and history prepends.
+  It defaults to `false`.
+
 ## 0.7.0 (2026-11-26)
 
 * Added `timestampMs` to `$cursor-update` and `setCrosshairAtTime()` to sync

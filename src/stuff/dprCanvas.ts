@@ -2,7 +2,7 @@
 
 import Utils from './utils'
 
-type SetupResult = [HTMLCanvasElement | null, CanvasRenderingContext2D | null]
+type SetupResult = [HTMLCanvasElement, CanvasRenderingContext2D]
 
 type CanvasMeta = {
     w: number
@@ -27,12 +27,7 @@ function applySize(
     ctx.scale(dpr, dpr)
 }
 
-function setup(id: string, w: number, h: number): SetupResult {
-    let canvas = document.getElementById(id) as HTMLCanvasElement | null
-    if (!canvas) {
-        console.warn(`Canvas element #${id} not found, retrying...`)
-        return [null, null]
-    }
+function setup(canvas: HTMLCanvasElement, w: number, h: number): SetupResult {
     let dpr = window.devicePixelRatio || 1
     if (dpr < 1) dpr = 1
     let ctx = canvas.getContext('2d', {})!
