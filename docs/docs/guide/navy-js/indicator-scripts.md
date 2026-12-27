@@ -199,7 +199,7 @@ When both `fixedMin` and `fixedMax` are set, the chart will lock the Y-axis to t
 
 ### Persisting Settings
 
-When users modify indicator settings through the UI, the changes are automatically saved to `script.props`, with a copy in `script.settings.indicatorProps`. Indicators always calculate from `script.props`. These settings persist across chart updates and can be serialized with the chart data.
+When users modify indicator settings through the UI, the changes are automatically saved to `script.props`, with a copy in `script.settings.indicatorProps`. Indicators always calculate from `script.props`. Give each chart its own script object: charts that share one also share these changes. These settings persist across chart updates and can be serialized with the chart data.
 
 ## Multiple overlays
 

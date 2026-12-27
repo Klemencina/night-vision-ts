@@ -6,6 +6,7 @@
     import DataHub from '../core/dataHub'
     import Scripts from '../core/scripts'
     import SeClient from '../core/se/seClient'
+    import { formatProp, parseProp } from '../core/propValue'
 
     let { props, overlay = null, paneId = null, onClose } = $props()
     let chartId = untrack(() => props.id)
@@ -18,6 +19,7 @@
     let script = $state.raw(null)
     let scriptProps = $state({})
     let propsMeta = $state([])
+    let shown = {} // Values when the window opened
     let edits = {} // Values changed by the user, as entered
     let showFixedRangeHint = $derived(scriptProps.fixedMin != null && scriptProps.fixedMax != null)
 
@@ -89,14 +91,15 @@
 
         // Show the values used for calculation. settings.indicatorProps is only
         // a copy of the last applied values and can be older than script.props.
-        scriptProps = { ...(overlay?.props || {}), ...(script.props || {}) }
+        shown = { ...(overlay?.props || {}), ...(script.props || {}) }
 
         // Ensure all props from metadata have values
         for (const meta of propsMeta) {
-            if (!(meta.name in scriptProps)) {
-                scriptProps[meta.name] = meta.def
+            if (!(meta.name in shown)) {
+                shown[meta.name] = meta.def
             }
         }
+        scriptProps = { ...shown }
 
         return true
     }
@@ -116,23 +119,6 @@
         edits[name] = value
     }
 
-    // Text fields must not turn numeric or boolean props into text.
-    // Returns undefined for an unfinished number, which keeps the old value.
-    function typedValue(value, current, def) {
-        if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
-        if (typeof value !== 'string') return value
-        const types = [typeof current, typeof def]
-        const text = value.trim()
-        if (types.includes('number')) {
-            if (!text) return undefined
-            if (Number.isFinite(Number(text))) return Number(text)
-        }
-        if (types.includes('boolean') && (text === 'true' || text === 'false')) {
-            return text === 'true'
-        }
-        return value
-    }
-
     async function onApply() {
         if (!script) return
 
@@ -145,13 +131,25 @@
 
         // Metadata defaults can be unevaluated code, e.g. "autoPrec()".
         // Store only what the user changed.
+        let changed = false
         for (const meta of propsMeta) {
-            if (!(meta.name in edits)) continue
-            const value = typedValue(edits[meta.name], nextProps[meta.name], meta.def)
+            const { name, def } = meta
+            if (!(name in edits)) continue
+            const current = nextProps[name] ?? (shown[name] === def ? undefined : shown[name])
+            const value = parseProp(edits[name], current, meta)
             if (value === undefined) continue
-            nextProps[meta.name] = value
+            const text = String(formatProp(value))
+            if ([shown[name], nextProps[name]].some(old => String(formatProp(old)) === text)) continue
+            changed = true
+            nextProps[name] = value
             // Other names would hide later changes made by the app
-            if (overlay?.props && meta.name in overlay.props) overlay.props[meta.name] = value
+            if (overlay?.props && name in overlay.props) overlay.props[name] = value
+        }
+
+        // The app can still hold the current props object, so leave it in place
+        if (!changed) {
+            onCloseClick()
+            return
         }
 
         if (target) {
@@ -395,7 +393,7 @@
                                 {:else}
                                     <input
                                         type="text"
-                                        value={scriptProps[meta.name] ?? meta.def}
+                                        value={formatProp(scriptProps[meta.name] ?? meta.def)}
                                         oninput={e => edit(meta.name, e.target.value)}
                                         style={inputStyle}
                                     />

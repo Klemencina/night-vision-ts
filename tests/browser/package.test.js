@@ -2200,7 +2200,7 @@ for (const density of [1.25, 2]) {
     })
 }
 
-test('settings window values survive theme changes and full recalculations', { timeout: 60000 }, async t => {
+test('settings window values survive theme changes and full recalculations', { timeout: 90000 }, async t => {
     // Creates a chart with one indicator and drives its settings window with the mouse.
     async function open(t, script) {
         const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
@@ -2382,6 +2382,114 @@ test('settings window values survive theme changes and full recalculations', { t
         assert.deepEqual(await page.evaluate(() => window.script().props), { trueRange: false })
         // An unfinished number must not make the layout impossible to save.
         await page.evaluate(() => window.chart.exportState())
+    })
+
+    await t.test('keeps list props as lists', async t => {
+        const colors = ['#ff0000', '#00ff00']
+        const { page, field, theme, show, press } = await open(t, { type: 'Ribbon', props: { colors, number: 2 } })
+        const stored = () => page.evaluate(() => [window.script().props.colors, window.indicator().props.colors])
+        await show()
+        assert.equal(await field('colors').inputValue(), '#ff0000,#00ff00')
+        await field('number').fill('3')
+        await press('Apply')
+        assert.deepEqual(await stored(), [colors, colors])
+        await show()
+        await field('colors').fill('rgba(0, 0, 255, 1), #00ff00')
+        await press('Apply')
+        const changed = ['rgba(0, 0, 255, 1)', '#00ff00']
+        assert.deepEqual(await stored(), [changed, changed])
+        await theme('#101020')
+        assert.deepEqual(await stored(), [changed, changed])
+        await page.evaluate(async () => window.chart.importState(await window.chart.exportState()))
+        await page.evaluate(() => window.settled())
+        assert.deepEqual(await stored(), [changed, changed])
+        await show()
+        await field('colors').fill('#0000f,#00ff00')
+        await press('Apply')
+        assert.deepEqual(await stored(), [changed, changed])
+        // The default is a list too, although its metadata is source text.
+        await page.evaluate(() => window.chart.data = { panes: [{
+            overlays: window.chart.data.panes[0].overlays.filter(ov => !ov.prod), scripts: [{ type: 'Ribbon' }]
+        }] })
+        await page.evaluate(() => window.settled())
+        await show()
+        await field('colors').fill('#0000ff')
+        await press('Apply')
+        await theme('#201010')
+        assert.deepEqual(await stored(), [['#0000ff'], ['#0000ff']])
+    })
+
+    await t.test('rejects values of the wrong type', async t => {
+        const { page, field, theme, show, press } = await open(t, { type: 'Stoch', props: { paramK: 20 } })
+        const before = await page.evaluate(() => window.drawn().value)
+        await show()
+        await field('paramK').fill('abc')
+        await field('paramD').fill('x')
+        await field('kColor').fill('#00f0f')
+        await press('Apply')
+        assert.deepEqual(await page.evaluate(() => window.script().props), { paramK: 20 })
+        assert.equal(await page.evaluate(() => window.drawn().value), before)
+        await theme('#101020')
+        assert.equal(await page.evaluate(() => window.drawn().value), before)
+        assert.ok(Number.isFinite(before))
+    })
+
+    await t.test('writes nothing without an effective edit', async t => {
+        const { page, field, show, press, checkSma } =
+            await open(t, { type: 'SMA', props: { length: 5, color: '#ff0000' } })
+        await page.evaluate(() => {
+            window.held = window.script().props
+            window.settings = window.script().settings
+        })
+        for (const values of [[], ['9', '5'], ['']]) {
+            await show()
+            for (const value of values) await field('length').fill(value)
+            await press('Apply')
+        }
+        assert.deepEqual(await page.evaluate(() => [
+            window.script().props === window.held, window.script().settings === window.settings,
+            window.script().settings
+        ]), [true, true, {}])
+        await page.evaluate(async () => {
+            window.held.length = 7
+            window.chart.update('full')
+            await window.settled()
+        })
+        await checkSma(7, '#ff0000', 'held props')
+    })
+
+    await t.test('leaves another chart with the same props object alone', async t => {
+        const { page, field, theme, show, press, checkSma } =
+            await open(t, { type: 'SMA', props: { length: 5, color: '#ff0000' } })
+        const other = () => page.evaluate(() => {
+            const ov = window.other.hub.allOverlays().find(ov => ov.prod)
+            return { rows: ov?.data.length, first: ov?.data.findIndex(row => Number.isFinite(row[1])),
+                color: ov?.props.color, props: window.other.data.panes[0].scripts[0].props }
+        })
+        await page.evaluate(async () => {
+            const { NightVision } = await import('night-vision-ts')
+            const target = document.body.appendChild(document.createElement('div'))
+            window.other = new NightVision(target, {
+                id: 'other', width: 400, height: 200,
+                data: { panes: [{ overlays: [{ type: 'Candles', main: true, data: window.sampleRows(120) }],
+                    scripts: [{ type: 'SMA', props: window.script().props }] }] }
+            })
+        })
+        await page.waitForFunction(() => window.other.hub.allOverlays().some(ov => ov.prod && ov.data.length === 120))
+        const before = await other()
+        await show()
+        await field('length').fill('20')
+        await field('color').fill('#00ff00')
+        await press('Apply')
+        await theme('#101020')
+        await checkSma(20, '#00ff00', 'theme')
+        await page.evaluate(async () => {
+            window.other.update('full')
+            await new Promise(resolve => setTimeout(resolve, 300))
+        })
+        assert.deepEqual(await other(), before)
+        assert.deepEqual(before.props, { length: 5, color: '#ff0000' })
+        await page.evaluate(() => window.other.destroy())
     })
 
     await t.test('draws older saved layouts as before and shows the drawn values', async t => {
