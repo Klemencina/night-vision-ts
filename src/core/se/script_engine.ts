@@ -127,7 +127,7 @@ class ScriptEngine {
 
     // Built-ins create their overlays on the first bar, in execution order.
     // Keep the actual overlay objects captured by Pane.paneLib for live ticks.
-    async edit_scripts(panes: PaneStruct[], keep: string[]): Promise<void> {
+    async edit_scripts(panes: PaneStruct[], keep: string[], fresh = false): Promise<void> {
         const previous = this.map
         const retained = new Set(keep)
         const oldPanes: PaneStruct[] = (self as any).paneStruct
@@ -156,8 +156,13 @@ class ScriptEngine {
         }
         const data = this.format_data()
         for (const pane of data) {
-            pane.overlays = pane.overlays.map((ov: any) =>
-                retained.has(ov.prod) ? { ...ov, data: null } : ov)
+            pane.overlays = pane.overlays.map((ov: any) => {
+                if (!retained.has(ov.prod)) return ov
+                if (!fresh) return { ...ov, data: null }
+                // Batches replace generated IDs and rows, like a full run.
+                ov.uuid = Utils.uuid3()
+                return ov
+            })
         }
         this.send('overlay-data', data)
         this.send_state()

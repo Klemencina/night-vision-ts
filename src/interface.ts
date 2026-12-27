@@ -29,7 +29,7 @@ export type { IndicatorInput, IndicatorPatch, DataTarget, DataUpdateOptions, Ove
 
 interface DataChart {
     whenReady(): Promise<void>
-    fullUpdate(options: SetSeriesOptions & { range?: [number, number], edit?: boolean }): Promise<void>
+    fullUpdate(options: SetSeriesOptions & { range?: [number, number], edit?: boolean | 'batch' }): Promise<void>
     refreshPresentation(options: SetSeriesOptions): void
 }
 
@@ -542,7 +542,8 @@ class NightVision {
             this._assertActive()
             if (this._data !== original) throw new DOMException('Chart data changed during the batch', 'AbortError')
             const range = this._copyRange()
-            const updateOptions: SetSeriesOptions & { range?: [number, number] } = { resetRange }
+            const updateOptions: SetSeriesOptions & { range?: [number, number], edit?: 'batch' } = { resetRange }
+            if (draft.sourceKept) updateOptions.edit = 'batch'
             if (!resetRange && range && original.indexBased && draft.prepended) {
                 updateOptions.range = [range[0] + draft.prepended, range[1] + draft.prepended]
             }

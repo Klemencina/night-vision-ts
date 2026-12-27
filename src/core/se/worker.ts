@@ -119,7 +119,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 }
                 break
             }
-            const { panes, keep, history, outputs } = e.data.data
+            const { panes, keep, history, fresh, outputs } = e.data.data
             const known = new Set(outputs)
             const rows = se.data.ohlcv?.data as number[][] | undefined
             const ready = current && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
@@ -136,11 +136,17 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 }
                 break
             }
-            const applied = ready && matchesRows(rows, history)
+            let applied = ready && matchesRows(rows, history)
             if (applied) {
                 se.recalc_size()
-                await se.edit_scripts(panes, keep)
-                editRevision = e.data.revision
+                try {
+                    await se.edit_scripts(panes, keep, fresh)
+                    editRevision = e.data.revision
+                } catch (error) {
+                    if (!fresh) throw error
+                    // The full run reports the error and resets every environment.
+                    applied = false
+                }
             }
             self.postMessage({ type: 'edit-scripts-done', id: e.data.id, data: { applied } })
             break
