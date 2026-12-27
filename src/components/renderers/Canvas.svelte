@@ -7,6 +7,7 @@
     import { onMount, onDestroy, untrack } from 'svelte'
     import Events from '../../core/events'
     import dpr from '../../stuff/dprCanvas'
+    import { copyInputs, layersBelowTools, sameInputs } from '../../core/cursorCache'
 
     let { id, props = {}, rr = {}, layout: initialLayout = {} } = $props()
 
@@ -23,6 +24,9 @@
     let cachedLayers = null
     let cachedLayout = null
     let cachedStates = []
+    let cachedInputs = null
+    let toolLayers = [] // Reused layers of a pane with a drawing tool
+    let toolsRejected = false // Draw everything until the next update
 
     let rrUpdId = $derived(`rr-${id}-${rr.id}`)
     let gridUpdId = $derived(`grid-${id}`)
@@ -141,6 +145,7 @@
             return
         }
         ;[canvas, ctx] = result
+        canvas.addEventListener('contextrestored', invalidateCache)
         //update()
     }
 
@@ -154,15 +159,21 @@
 
         if (!ctx || !layout) return
         const resized = dpr.resize(canvas, ctx, layout.width, layout.height)
-        if (!cursorOnly || resized) invalidateCache()
+        if (!cursorOnly || resized) {
+            invalidateCache()
+            toolsRejected = false
+        }
         const prefix = cacheablePrefix()
         if (!prefix) releaseCache()
 
         let start = 0
+        let inputs = null
         if (prefix && cursorOnly && cacheMatches()) {
             restoreCache(prefix)
             start = prefix
         } else {
+            // Copy before drawing, so a value that changes in between is noticed.
+            if (cursorOnly && toolLayers.length) inputs = copyInputs(toolLayers, props)
             ctx.clearRect(0, 0, layout.width, layout.height)
         }
         let cacheable = true
@@ -171,10 +182,13 @@
             // Pans, zooms and ticks invalidate the bitmap on every frame.
             // Save it only when the cursor starts moving over a stable view.
             if (cursorOnly && prefix && i + 1 === prefix) {
-                if (cacheable) captureCache()
+                if (cacheable) captureCache(inputs)
             }
         }
-        if (!cacheable) invalidateCache()
+        if (!cacheable) {
+            invalidateCache()
+            toolsRejected ||= toolLayers.length > 0
+        }
 
         // TODO: css thing didn't work, coz canvas draws
         // through the border somehow. See Pane.svelte
@@ -198,9 +212,25 @@
     }
 
     function cacheablePrefix() {
+        toolLayers = []
         if (!canvas.width || !canvas.height || canvas.width * canvas.height > maxCachePixels) {
             return 0
         }
+        const prefix = staticPrefix()
+        // Under the drawing tools, limit the bitmaps of all panes together.
+        const scale = canvas.width / layout.width
+        if (prefix || toolsRejected ||
+            props.width * props.height * scale * scale > maxCachePixels) return prefix
+        toolLayers = layersBelowTools(rr.layers)
+        if (cachedInputs && toolLayers.length && !sameInputs(toolLayers, props, cachedInputs)) {
+            // Data edited in place. Its owner may keep editing it.
+            toolsRejected = true
+            toolLayers = []
+        }
+        return toolLayers.length
+    }
+
+    function staticPrefix() {
         let prefix = 0
         let dynamic = false
         let visibleData = false
@@ -221,6 +251,7 @@
 
     function cacheMatches() {
         if (!cacheCanvas || cachedLayers !== rr.layers || cachedLayout !== layout ||
+            cacheContext.isContextLost?.() ||
             cacheCanvas.width !== canvas.width || cacheCanvas.height !== canvas.height ||
             cachedStates.length !== rr.layers.length) return false
         for (let i = 0; i < rr.layers.length; i++) {
@@ -269,12 +300,18 @@
         ctx.drawImage(cacheCanvas, left, top, width, height, left, top, width, height)
     }
 
-    function captureCache() {
+    function captureCache(inputs) {
+        if (toolLayers.length && !inputs) {
+            toolsRejected = true
+            releaseCache()
+            return
+        }
         if (!cacheCanvas) {
             cacheCanvas = document.createElement('canvas')
             cacheContext = cacheCanvas.getContext('2d')
+            cacheCanvas.addEventListener('contextlost', invalidateCache)
         }
-        if (!cacheContext) {
+        if (!cacheContext || cacheContext.isContextLost?.()) {
             releaseCache()
             return
         }
@@ -282,6 +319,7 @@
         if (cacheCanvas.height !== canvas.height) cacheCanvas.height = canvas.height
         cacheContext.globalCompositeOperation = 'copy'
         cacheContext.drawImage(canvas, 0, 0)
+        cachedInputs = inputs
         cachedLayers = rr.layers
         cachedLayout = layout
         cachedStates = rr.layers.map(layer => ({
@@ -298,6 +336,7 @@
         cachedLayers = null
         cachedLayout = null
         cachedStates = []
+        cachedInputs = null
     }
 
     function releaseCache() {

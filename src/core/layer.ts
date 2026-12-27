@@ -21,6 +21,7 @@ export default class Layer {
     display: boolean
     opacity: number | undefined
     redrawOnCursor = true
+    bundledType = '' // Library overlay it was built from, empty for custom ones
 
     constructor(id: number, name: string, nvId: string) {
 

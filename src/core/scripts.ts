@@ -8,6 +8,8 @@ import WebWork from '../core/se/webWork'
 const Overlays = (import.meta as any).glob('../scripts/*.navy', { eager: true })
 const Tools = (import.meta as any).glob('../scripts/tools/*.navy', { eager: true })
 const Indicators = (import.meta as any).glob('../scripts/indicators/*.navy', { eager: true })
+// Custom scripts can replace a bundled overlay under the same name
+const bundled = new Set([Overlays, Tools].flatMap(x => Object.values(x).map(m => (m as any).default)))
 
 interface Prefab {
     name: string
@@ -15,6 +17,7 @@ interface Prefab {
     version: string
     ctx: string
     redrawOnCursor: boolean
+    bundled?: boolean
     make: Function
     static: any
 }
@@ -76,6 +79,7 @@ class Scripts {
                     version: ov.tagProps.version,
                     ctx: ov.tagProps.ctx || 'Canvas',
                     redrawOnCursor: ov.tagProps.redrawOnCursor !== 'false',
+                    bundled: bundled.has(s),
                     make: ov.prefab,
                     static: ov.static
                 }
