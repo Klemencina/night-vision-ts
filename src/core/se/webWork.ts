@@ -32,6 +32,7 @@ interface Message {
 
 class WebWork {
     revision = 0
+    libraryRevision = 0
     chart: unknown
     tasks: { [id: string]: PendingTask }
     onevent: (e: MessageEvent) => void
@@ -72,7 +73,8 @@ class WebWork {
         if (!this.worker) {
             throw new Error(`Worker is not running; cannot execute "${msg.type}"`)
         }
-        msg.revision = ++this.revision
+        if (msg.type !== 'scripts-ready') msg.revision = ++this.revision
+        if (msg.type === 'upload-scripts') this.libraryRevision = this.revision
         if (msg.type === 'edit-scripts' || msg.type === 'update-data' && (msg.data as any)?.history) {
             const { history } = msg.data as { history: { values: Float64Array } }
             this.worker.postMessage(unwrapProxy(msg), [history.values.buffer])
@@ -161,6 +163,7 @@ class WebWork {
     }
 
     private dispose(error: Error): void {
+        this.libraryRevision = 0
         if (this.worker) {
             this.worker.onmessage = null
             this.worker.onerror = null

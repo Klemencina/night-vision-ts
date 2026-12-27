@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { WebWork } from '../../src/core/se/webWork'
+import { Scripts } from '../../src/core/scripts'
+import { WebWork, release } from '../../src/core/se/webWork'
 
 interface WorkerStub {
     onmessage: ((event: MessageEvent) => void) | null
@@ -95,4 +96,89 @@ describe('worker requests', () => {
         expect(Object.keys(transport.tasks)).toEqual([])
     })
 
+})
+
+describe('bundled script library', () => {
+    const custom = ['// Navy ~ 0.2-lite\n[INDICATOR name=Test]\n[UPDATE]\nSpline(close[0])']
+
+    function reply(index: number, failed = false) {
+        const worker = workers.at(-1)!
+        const { id } = worker.postMessage.mock.calls[index][0]
+        worker.onmessage!({ data: { id, type: failed ? 'command-error' : 'done' } } as MessageEvent)
+    }
+
+    function commands() {
+        return workers.at(-1)!.postMessage.mock.calls.map(([msg]) => msg.type)
+    }
+
+    it('reparses local scripts and waits in order even when the upload is redundant', async () => {
+        const hub = new Scripts('ordered')
+        const first = hub.init()
+        const second = hub.init([])
+        expect(commands()).toEqual(['upload-scripts', 'upload-scripts'])
+        reply(0)
+        reply(1)
+        await Promise.all([first, second])
+
+        const original = hub.iScripts.SMA.code.init
+        hub.iScripts.SMA.code.init = 'changed'
+        delete hub.prefabs.Candles
+        hub.srcLib.push(...custom)
+        const order: string[] = []
+        const earlier = hub.ww.exec('upload-data', {}).then(() => order.push('data'))
+        const revision = hub.ww.revision
+        const ready = hub.init().then(() => order.push('ready'))
+        expect(hub.iScripts.SMA.code.init).toBe(original)
+        expect(hub.prefabs.Candles).toBeDefined()
+        expect(hub.srcLib).not.toContain(custom[0])
+        expect(commands().slice(2)).toEqual(['upload-data', 'scripts-ready'])
+        expect(hub.ww.revision).toBe(revision)
+        reply(2)
+        await earlier
+        expect(order).toEqual(['data'])
+        reply(3)
+        await ready
+        expect(order).toEqual(['data', 'ready'])
+        release('ordered')
+    })
+
+    it('ignores stale acknowledgements and retries after a failed replacement', async () => {
+        const hub = new Scripts('replaced')
+        const first = hub.init()
+        const replacement = hub.init(custom)
+        reply(0)
+        await first
+        const reset = hub.init()
+        reply(1)
+        await replacement
+        reply(2, true)
+        await expect(reset).rejects.toThrow('Worker command failed')
+        const retry = hub.init()
+        reply(3)
+        await retry
+        hub.ww.just('upload-scripts', {})
+        const restore = hub.init()
+        reply(5)
+        await restore
+        expect(commands()).toEqual(Array(6).fill('upload-scripts'))
+        release('replaced')
+    })
+
+    it('invalidates pending and acknowledged libraries on restart and stop', async () => {
+        const hub = new Scripts('restarted')
+        const first = hub.init()
+        reply(0)
+        await first
+        const pending = hub.init()
+        hub.ww.start()
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        const restore = hub.init()
+        expect(commands()).toEqual(['upload-scripts'])
+        reply(0)
+        await restore
+        const last = hub.init()
+        release('restarted')
+        await expect(last).rejects.toMatchObject({ name: 'AbortError' })
+        await expect(hub.init()).rejects.toThrow('Worker is not running')
+    })
 })

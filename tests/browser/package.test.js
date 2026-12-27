@@ -2956,3 +2956,71 @@ test('a script reorder during history upload cannot leave the wrong drawing orde
     assert.deepEqual(result.during, ['second', 'first', 'third'])
     assert.deepEqual(result.restored, ['first', 'second', 'third'])
 })
+
+test('empty script assignments verify history and respect queued library replacements', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        await chart.comp.getChart().whenReady()
+        const calls = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            calls.push(data?.history ? 'verify' : type)
+            return exec(type, data)
+        }
+        let refresh
+        const load = chart.hub.loadScripts.bind(chart.hub)
+        chart.hub.loadScripts = (...args) => (refresh = load(...args))
+        async function replace(...lists) {
+            for (const list of lists) chart.scripts = list
+            await chart._scriptsReady
+            await refresh
+            return calls.splice(0)
+        }
+
+        const custom = [{ code: `
+            // Navy ~ 0.2-lite
+            [INDICATOR name=SMA, version=1.0.0]
+            [UPDATE]
+            Spline(close[0] * 2)
+        ` }]
+        async function pixels() {
+            await new Promise(requestAnimationFrame)
+            await new Promise(requestAnimationFrame)
+            return window.chartPixels()
+        }
+        await replace([])
+        const before = await pixels()
+        const repeated = await replace([])
+        const samePixels = before === await pixels()
+        chart.hub.mainOv.data.at(-3)[4] += 10
+        const correction = await replace([])
+        const corrected = window.indicator().data.at(-1)[1]
+        const install = await replace([], custom)
+        const doubled = window.indicator().data.at(-1)[1]
+        const again = await replace(custom)
+        const reset = await replace(custom, [])
+        const restored = window.indicator().data.at(-1)[1]
+        const expected = window.expectedSma()
+        const close = chart.hub.mainOv.data.at(-1)[4]
+        chart.scripts = []
+        const ready = chart._scriptsReady
+        chart.destroy()
+        const stopped = await ready.catch(error => error.name)
+        return { repeated, samePixels, correction, corrected, install, doubled, again, reset,
+            restored, expected, close, stopped }
+    })
+    const full = ['upload-data', 'exec-all-scripts']
+    assert.deepEqual(result.repeated, ['scripts-ready', 'verify'])
+    assert.equal(result.samePixels, true)
+    assert.deepEqual(result.correction, ['scripts-ready', 'verify', ...full])
+    assert.equal(result.corrected, result.expected)
+    assert.deepEqual(result.install, ['scripts-ready', 'upload-scripts', ...full])
+    assert.equal(result.doubled, result.close * 2)
+    assert.deepEqual(result.again, ['upload-scripts', ...full])
+    assert.deepEqual(result.reset, ['upload-scripts', 'upload-scripts', ...full])
+    assert.equal(result.restored, result.expected)
+    assert.equal(result.stopped, 'AbortError')
+})

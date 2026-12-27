@@ -269,7 +269,7 @@ class SeClient {
             if (keys && readLayout(keys) !== layout) keys = undefined
             await this.execScripts()
         }
-        // Every command advances the transport revision, including direct calls,
+        // Every state change advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.
         if (keys && layout && revision !== undefined && ww?.revision === revision + (history ? 1 : 2)) {
             const rows = new Map<string, number[][]>()

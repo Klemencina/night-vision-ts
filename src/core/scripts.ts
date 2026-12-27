@@ -33,6 +33,7 @@ interface IScript {
 
 class Scripts {
     ww: any
+    private bundledRevision?: number
     srcLib: string[]
     prefabs: { [key: string]: Prefab }
     iScripts: { [key: string]: IScript }
@@ -51,9 +52,16 @@ class Scripts {
         this.srcLib.push(...srcs)
         this.parse()
 
+        // Rebuild local prefabs even when the worker already has the library.
+        const bundled = srcs.length === 0
+        if (bundled && this.bundledRevision && this.bundledRevision === this.ww.libraryRevision) {
+            await this.ww.exec('scripts-ready', {})
+            return
+        }
+        const revision = this.ww.revision + 1
         await this.ww.exec('upload-scripts', {
             // Custom sources can replace a built-in under the same name.
-            builtinsOnly: srcs.length === 0,
+            builtinsOnly: bundled,
             prefabs: Object.keys(this.prefabs).reduce((a: any, k) => {
                 a[k] = {
                     name: this.prefabs[k].name,
@@ -64,6 +72,7 @@ class Scripts {
             }, {}),
             iScripts: this.iScripts
         })
+        if (bundled && this.ww.libraryRevision === revision) this.bundledRevision = revision
     }
 
     parse(): void {
