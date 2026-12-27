@@ -4794,3 +4794,58 @@ for (const change of ['a tick', 'a queued edit', 'new chart data']) {
         assert.deepEqual(result.actual, result.expected)
     })
 }
+
+test('transfers mixed candles and preserves their columns in a worker script', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(1024)
+        rows[1].pop()
+        rows[2].push(-0)
+        rows[3][5] = NaN
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            scripts: [
+                {
+                    name: 'Echo',
+                    code: `// Navy ~ 0.2-lite
+[INDICATOR name=Echo]
+[UPDATE]
+const row = ohlcv[iter]
+Spline([5 in row ? 1 : 0, ...row.slice(1)], { name: 'Echo' })`
+                }
+            ],
+            data: {
+                panes: [{ overlays: [{ type: 'Candles', data: rows }], scripts: [{ type: 'Echo' }] }]
+            }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        const worker = chart.ww.worker
+        const post = worker.postMessage.bind(worker)
+        const transfers = []
+        worker.postMessage = (message, transfer) => {
+            if (message.type === 'upload-data') {
+                transfers.push(transfer?.includes(message.data.dss.ohlcv.values.buffer) ?? false)
+            }
+            post(message, transfer)
+        }
+        async function matches() {
+            await chart.se.uploadAndExec()
+            const output = chart.hub.allOverlays().find(overlay => overlay.prod).data
+            return output.length === rows.length && rows.every((row, i) => {
+                const expected = [row[0], Number(5 in row), ...row.slice(1)]
+                return expected.length === output[i].length &&
+                    expected.every((value, j) => Object.is(value, output[i][j]))
+            })
+        }
+        const packed = await matches()
+        rows[4][5] = undefined
+        delete rows[5][5]
+        const cloned = await matches()
+        chart.destroy()
+        return { transfers, packed, cloned }
+    })
+    assert.deepEqual(result, { transfers: [true, false], packed: true, cloned: true })
+})
