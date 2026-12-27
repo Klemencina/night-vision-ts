@@ -331,8 +331,8 @@ class ScriptEngine {
                     for (const ov of pane.overlays) ov.uuid = Utils.uuid3()
                 }
                 this.send('overlay-data', panes)
-                this.send('overlay-update', { applied: true }, e.data.id)
                 this.recalc_size()
+                this.send('overlay-update', { applied: true }, e.data.id)
             } else {
                 this.send_update(e.data.id, starts)
                 this.send_state()

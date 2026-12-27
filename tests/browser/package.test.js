@@ -3035,6 +3035,106 @@ test('restored indicatorProps allow verified data assignments and colour changes
     assert.equal(result.restored, result.expected)
 })
 
+test('indicator edits preserve lookback errors and refresh the worker dataset size', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 100) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }, { type: 'ATR' }]
+            }] }
+        })
+        await chart.exportState()
+        const exec = chart.ww.exec.bind(chart.ww)
+        const commands = []
+        chart.ww.exec = (type, data) => {
+            if (type !== 'update-data') commands.push(type)
+            return exec(type, data)
+        }
+        for (const row of rows.slice(100)) await chart.updateCandle(row)
+        const edit = length => chart.updateIndicator(0, 0, { props: { length } })
+        await edit(50)
+        const size = chart.se.state.data_size
+        const failure = await edit(12.5).catch(error => error.name)
+        await edit('9')
+        await edit('100')
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        await edit(10)
+        await edit(12)
+        chart.destroy()
+        return { commands, size, failure, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.failure, 'RangeError')
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'edit-scripts', ...Array(4).fill(['upload-data', 'exec-all-scripts']).flat(), 'edit-scripts'
+    ])
+})
+
+test('fractional multipliers stay selective while untyped Stoch periods require integers', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const bb = await chart.addIndicator(0, { type: 'BB' })
+        const stoch = await chart.addIndicator(0, { type: 'Stoch' })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        await chart.updateIndicator(0, bb, { props: { stddev: 1.75 } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: '9' } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: 9 } })
+        await chart.updateIndicator(0, bb, { props: { stddev: 2.5 } })
+        chart.destroy()
+        return commands
+    })
+    assert.deepEqual(result, [
+        'edit-scripts', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts', 'edit-scripts'
+    ])
+})
+
+test('a tail refresh publishes dataset size before resolving and respects shorter histories', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 120) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }]
+            }] }
+        })
+        await chart.updateIndicator(0, 0, { props: { length: 100 } })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            commands.push(type)
+            return exec(type, input)
+        }
+        await chart.setSeries(rows)
+        const size = chart.se.state.data_size
+        await chart.setSeries(rows.slice(0, 40))
+        await chart.setSeries(rows.slice(0, 130))
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        chart.destroy()
+        return { commands, size, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts'
+    ])
+})
+
 test('structural batches recalculate only changed scripts and return independent rows', async t => {
     const page = await openChartPage(t)
     await page.evaluate(() => window.createChart())
@@ -3221,3 +3321,162 @@ test('structural batches keep ticks, promise order and cancellation while the wo
     assert.equal(result.command, 'edit-scripts')
     assert.deepEqual(result.errors, ['AbortError', 'AbortError'])
 })
+
+test('chained batch edits match a new chart without resetting the worker', { timeout: 60000 }, async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const types = ['ALMA', 'ATR', 'ATRp', 'BB', 'BBW', 'CCI', 'CMO', 'COG', 'DMI', 'EMA', 'HMA', 'Ichimoku', 'KC',
+            'KCW', 'MACD', 'MOM', 'Ribbon', 'ROC', 'RSI', 'SAR', 'SMA', 'Stoch', 'SWMA', 'TSI', 'VWMA', 'WilliamsR']
+        const rows = window.sampleRows(240)
+        const second = document.createElement('div')
+        document.body.append(second)
+        const create = (target, id, scripts) => new NightVision(target, {
+            id, width: 700, height: 300,
+            data: { panes: [{ overlays: [{ type: 'Candles', data: rows.map(row => row.slice()) }], scripts }] }
+        })
+        const chart = create('chart', 'chained', types.map(type => ({ type, props: {} })))
+        await chart.exportState()
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            commands.push(type)
+            return exec(type, input)
+        }
+        const capture = chart => structuredClone(chart.hub.allOverlays().filter(ov => ov.prod)
+            .map(ov => [ov.type, ov.name, ov.props, ov.settings, ov.data]))
+        const wrong = []
+        let edits = 0
+        async function compare(label, scripts, actual) {
+            const reference = create(second, 'reference', structuredClone(scripts.map(({ type, props }) => ({ type, props }))))
+            await reference.exportState()
+            if (JSON.stringify(actual) !== JSON.stringify(capture(reference))) wrong.push(label)
+            reference.destroy()
+        }
+        const scripts = () => chart.data.panes[0].scripts
+        // Each edit follows the buffers left by every earlier one.
+        for (const value of [90, 7]) {
+            for (let i = 0; i < types.length; i++) {
+                const name = chart.scriptHub.iScripts[types[i]].propsMeta.find(prop =>
+                    typeof prop.def === 'number' && /length|param|smooth|start/i.test(prop.name))?.name
+                if (!name) continue
+                await chart.batch(b => b.updateIndicator(0, i, { props: { [name]: value } }))
+                edits++
+                const script = scripts()[i]
+                const own = structuredClone(chart.hub.allOverlays().filter(ov => ov.prod === script.uuid))
+                await compare([script.type, value], [script], own.map(ov => [ov.type, ov.name, ov.props, ov.settings, ov.data]))
+            }
+            await compare(['all', value], scripts(), capture(chart))
+        }
+        chart.destroy()
+        return { wrong, edits, commands }
+    })
+    assert.deepEqual(result.wrong, [])
+    assert.ok(result.edits > 40, String(result.edits))
+    assert.deepEqual(result.commands, Array(result.edits).fill('edit-scripts'))
+})
+
+test('batch lookback changes keep values, errors and the dataset size', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = Array.from({ length: 460 }, (_, i) => [1704067200000 + 60000 * i, i + 1, i + 2, i, i + 1, 1])
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 200) }],
+                scripts: [{ type: 'MOM', props: { length: '9' } }, { type: 'ATR' }]
+            }] }
+        })
+        await chart.exportState()
+        const steps = []
+        for (const length of ['100', 50, 12.5, 12, 9, 100, 100.5, 10]) {
+            const outcome = await chart.batch(b => b.updateIndicator(0, 0, { props: { length } }))
+                .then(() => 'ok', error => error.name)
+            steps.push([length, outcome, chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)[1]])
+        }
+        for (const row of rows.slice(200)) await chart.updateCandle(row)
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            commands.push(type)
+            return exec(type, input)
+        }
+        await chart.batch(b => { b.addPane() })
+        const size = chart.se.state.data_size
+        chart.ww.exec = exec
+        await chart.se.uploadData()
+        const expected = chart.se.state.data_size
+        chart.destroy()
+        return { steps, commands, size, expected }
+    })
+    assert.deepEqual(result.steps, [
+        ['100', 'ok', 100], [50, 'ok', 50], [12.5, 'RangeError', 50], [12, 'ok', 12], [9, 'ok', 9],
+        [100, 'ok', 100], [100.5, 'RangeError', 100], [10, 'ok', 10]
+    ])
+    assert.deepEqual(result.commands, ['edit-scripts'])
+    assert.ok(result.size > 0)
+    assert.equal(result.size, result.expected)
+})
+
+for (const change of ['a tick', 'a queued edit', 'new chart data']) {
+    test(`a batch recovering from a worker error applies ${change}`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(() => window.createChart())
+        await waitForChart(page)
+        const result = await page.evaluate(async change => {
+            const chart = window.chart
+            await chart.setSeries(window.sampleRows(6000))
+            await chart.addIndicator(0, { type: 'SMA', props: { length: 7 } })
+            const exec = chart.ww.exec.bind(chart.ww)
+            const commands = []
+            let extra
+            chart.ww.exec = (type, input) => {
+                commands.push(type)
+                if (commands.length === 1) {
+                    // An unknown type makes the selective run throw in the worker.
+                    input = structuredClone(input)
+                    input.panes[0].scripts[1].type = 'Missing'
+                }
+                const sent = exec(type, input)
+                if (commands.length === 2) {
+                    if (change === 'a tick') {
+                        chart.hub.mainOv.data.at(-1)[4] += 10
+                        extra = chart.se.updateData()
+                    } else if (change === 'a queued edit') {
+                        extra = chart.batch(b => b.updateIndicator(0, 0, { props: { length: 4 } }))
+                    } else {
+                        const panes = chart.data.panes.map(pane => ({ ...pane, overlays: pane.overlays
+                            .filter(ov => !ov.prod)
+                            .map(ov => ({ ...ov, data: ov.main ? window.sampleRows(5000) : ov.data })) }))
+                        chart.data = { ...chart.data, panes }
+                    }
+                }
+                return sent
+            }
+            await chart.batch(b => { b.addPane(); b.updateIndicator(0, 1, { props: { length: 3 } }) })
+            await extra
+            await chart.exportState()
+            // The assignment refreshes outside the promise queue.
+            const outputs = () => chart.hub.allOverlays().filter(ov => ov.prod)
+            const length = chart.hub.mainOv.data.length
+            for (let i = 0; i < 100 && !outputs().every(ov => ov.data.length === length); i++) {
+                await new Promise(resolve => setTimeout(resolve, 20))
+            }
+            await chart.updateCandle([chart.hub.mainOv.data.at(-1)[0] + 60000, 100, 120, 90, 105, 1])
+            const actual = structuredClone(outputs().map(ov => ov.data))
+            await chart.se.uploadData()
+            await chart.se.execScripts()
+            const expected = structuredClone(outputs().map(ov => ov.data))
+            const panes = chart.data.panes.length
+            chart.destroy()
+            return { commands: commands.slice(0, 3), actual, expected, panes, length }
+        }, change)
+        assert.equal(result.commands[0], 'edit-scripts')
+        assert.equal(result.commands[1], 'upload-data')
+        assert.equal(result.panes, 2)
+        assert.equal(result.length, change === 'new chart data' ? 5000 : 6000)
+        assert.equal(result.actual.length, 2)
+        assert.deepEqual(result.actual, result.expected)
+    })
+}

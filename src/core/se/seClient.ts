@@ -3,9 +3,11 @@
 import { candlePrecision } from '../candleData'
 import { packRows } from './rowTransfer'
 import type { Overlay, Pane } from '../dataHub'
+import type { PropMeta } from '../navy/parserInd'
 import type { OverlayUpdate } from './script_engine'
 
 interface Chart {
+    scriptHub?: { iScripts: Record<string, { propsMeta?: PropMeta[] }> }
     ww: WebWork | null
     range?: any
     update: (type?: string, opts?: any) => void
@@ -43,7 +45,22 @@ function validId(id?: string): id is string {
     return typeof id === 'string' && id.length > 0 && !(id in Object.prototype)
 }
 
-function scriptKeys(panes: Pane[]): Map<string, string> | undefined {
+// A retained series keeps its previous buffer length. Coerced or fractional
+// indices can then produce different values or errors from a fresh run.
+function safeLookbacks(meta: PropMeta[], props: Record<string, any>, bars: number): boolean {
+    return meta.every(({ name, type, def }) => {
+        if (!(name in props)) return true
+        const value = props[name]
+        if (type === 'number') return Number.isFinite(value)
+        // Stoch declares its periods with numeric defaults and no explicit type.
+        if (type !== 'integer' && !(type === 'string' && typeof def === 'number')) return true
+        if (!Number.isSafeInteger(value)) return false
+        if (name === 'prec') return value >= 0 && value <= 100
+        return name === 'zIndex' || value > 0 && value <= bars
+    })
+}
+
+function scriptKeys(panes: Pane[], hub: Chart['scriptHub'], bars: number): Map<string, string> | undefined {
     const keys = new Map<string, string>()
     const ids = new Set<string>()
     for (const pane of panes) {
@@ -54,6 +71,8 @@ function scriptKeys(panes: Pane[]): Map<string, string> | undefined {
             if (!validId(uuid) || keys.has(uuid) || !type ||
                 !independent.has(type) || 'overlay' in script) return
             if (!simpleOptions(props) || !simpleOptions(settings, true)) return
+            const meta = hub?.iScripts[type]?.propsMeta
+            if (!props || !meta?.length || !safeLookbacks(meta, props, bars)) return
             keys.set(uuid, JSON.stringify([pane.uuid, type, props, settings]))
         }
     }
@@ -229,7 +248,7 @@ class SeClient {
         const tf = this.scan?.tf
         const revision = ww?.revision
         let keys = hasScripts && main?.uuid && main.data?.length >= 2
-            ? scriptKeys(this.hub.panes()) : undefined
+            ? scriptKeys(this.hub.panes(), this.chart.scriptHub, main.data.length) : undefined
         const precision = keys ? candlePrecision(main.data) : 0
         // A new chart.data object can omit all generated overlays. Reattach
         // their results only to the same producers, panes and drawing order.
@@ -250,8 +269,8 @@ class SeClient {
             (main.type === 'Candles' || main.type === 'CandlesPlus') &&
             base.first.every((v, i) => Object.is(v, first[i])) && this.outputsMatch(base)
         // Batches with the same scripts and layout keep the tail path above.
-        const fresh = edit === 'batch' && !!base && keep.length > 0 &&
-            (base.layout !== layout || keep.length < keys!.size)
+        const fresh = edit === 'batch' && !!base && !!keys && keep.length > 0 &&
+            (base.layout !== layout || keep.length < keys.size)
         const selective = edit === true || fresh
         const history = ww && keys && base && base.revision === revision &&
             base.tf === tf && base.precision === precision && (selective ? base.main === main.uuid : sameSeries) &&
@@ -260,7 +279,7 @@ class SeClient {
             const result = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
             if (!result?.applied) return this.uploadAndExec()
         } else if (history && base && keys && ww) {
-            this.retainedRows = base.rows
+            if (!fresh) this.retainedRows = base.rows
             try {
                 const result = await ww.exec('edit-scripts', {
                     panes: this.scriptList(), keep, history, fresh, outputs: [...base.rows.keys()]
@@ -276,7 +295,7 @@ class SeClient {
             const editable = await this.sendData(!hasScripts)
             // The worker receives candles before it receives the script list.
             // Never pair a pre-upload layout with a different execution order.
-            keys = editable && keys ? scriptKeys(this.hub.panes()) : undefined
+            keys = editable && keys ? scriptKeys(this.hub.panes(), this.chart.scriptHub, main.data.length) : undefined
             if (keys && readLayout(keys) !== layout) keys = undefined
             await this.execScripts()
         }

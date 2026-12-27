@@ -129,6 +129,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             }
             let applied = ready && matchesRows(rows, history)
             if (applied) {
+                se.recalc_size()
                 try {
                     await se.edit_scripts(panes, keep, fresh)
                     editRevision = e.data.revision
