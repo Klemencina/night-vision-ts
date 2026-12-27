@@ -2574,6 +2574,68 @@ test('the first indicator includes a tick sent during its history upload', async
     assert.deepEqual(averages, [105, 105])
 })
 
+test('columns give the results of the original loops in the packaged worker', async t => {
+    const page = await openChartPage(t)
+    const run = async custom => {
+        const created = page.waitForEvent('worker')
+        await page.evaluate(async custom => {
+            const { NightVision } = await import('night-vision-ts')
+            const types = ['SMA', 'EMA', 'RSI', 'MACD', 'BB', 'ATR', 'Stoch', 'KC', 'Ichimoku']
+            window.columns?.destroy()
+            window.columns = new NightVision('chart', {
+                width: 900,
+                height: 500,
+                scripts: [{ code: '// NavyJS ~ 0.2-lite\n[INDICATOR name=Idle, version=1.0.0]\n[UPDATE]\nlet x = 1' }],
+                data: { panes: [{ overlays: [{ type: 'Candles', data: [] }], scripts: [
+                    ...types.map(type => ({ type, uuid: type, props: {} })),
+                    // Any custom indicator turns the columns off
+                    ...(custom ? [{ type: 'Idle', uuid: 'idle', props: {} }] : [])
+                ] }] }
+            })
+        }, custom)
+        const worker = await created
+        await worker.evaluate(() => {
+            self.columns = 0
+            self.Float64Array = new Proxy(Float64Array, {
+                construct(target, args, newTarget) {
+                    // 5000 candles & a few earlier ones
+                    if (args[0] > 5000 && args[0] < 5100) self.columns++
+                    return Reflect.construct(target, args, newTarget)
+                }
+            })
+        })
+        const output = await page.evaluate(async () => {
+            const chart = window.columns
+            const row = i => {
+                const close = 100 + 5 * Math.sin(i / 90) + Math.sin(i * 3.2)
+                return [1704067200000 + i * 60000, close - 0.3, close + 1, close - 1, close, 1]
+            }
+            const results = []
+            // Exact text, also for NaN & -0
+            const text = x => (Object.is(x, -0) ? '-0' : String(x))
+            const save = () => results.push(chart.hub.allOverlays().filter(x => x.prod)
+                .map(x => `${x.prod} ${x.name} ${x.type} ${x.data.map(row => row.map(text)).join(';')}`))
+            await chart.setSeries(Array.from({ length: 6200 }, (_, i) => row(i)))
+            save()
+            for (let i = 6199; i < 6203; i++) {
+                await chart.updateCandle([...row(i).slice(0, 4), row(i)[1], 2])
+                await chart.updateCandle(row(i))
+            }
+            save()
+            await chart.updateIndicator(0, 1, { props: { length: 30 } })
+            save()
+            return results
+        })
+        return { output, columns: await worker.evaluate(() => self.columns) }
+    }
+    const fast = await run(false)
+    const original = await run(true)
+    assert.ok(fast.columns > 0)
+    assert.equal(original.columns, 0)
+    assert.equal(fast.output[0].length, 11)
+    assert.deepEqual(fast.output, original.output)
+})
+
 test('the worker combines rapid indicator edits during a history calculation', async t => {
     const page = await openChartPage(t)
     const result = await page.evaluate(async () => {

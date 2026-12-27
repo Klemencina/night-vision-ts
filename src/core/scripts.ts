@@ -59,6 +59,10 @@ interface IScript {
     propsMeta?: { name: string; type: string; def: any }[]
 }
 
+// Indicators parsed from the sources above. Custom ones can replace them by name
+const shipped = new Set<string>(Object.values(Indicators).map(x => (x as any).default))
+const builtIns = new WeakSet<IScript>()
+
 class Scripts {
     ww: any
     srcLib: string[]
@@ -88,7 +92,8 @@ class Scripts {
                 }
                 return a
             }, {}),
-            iScripts: this.iScripts
+            iScripts: this.iScripts,
+            builtIns: Object.keys(this.iScripts).filter(k => builtIns.has(this.iScripts[k]))
         })
     }
 
@@ -121,6 +126,7 @@ class Scripts {
                     },
                     propsMeta: ind.propsMeta.map(x => ({ ...x }))
                 }
+                if (shipped.has(s)) builtIns.add(this.iScripts[ind.tagProps.name])
             }
         }
     }

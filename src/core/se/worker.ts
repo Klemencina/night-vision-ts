@@ -4,6 +4,7 @@ import se, { mergeDeltas } from './script_engine'
 import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
+import { setBuiltIns } from './shippedScripts'
 import { packRows, unpackRows } from './rowTransfer'
 
 // Storage of indicators & overlays
@@ -69,6 +70,7 @@ function complete(e: WorkerMessage, type: string): void {
 async function handleMessage(e: WorkerMessage): Promise<void> {
     switch (e.data.type) {
         case 'upload-scripts':
+            setBuiltIns(e.data.data.builtIns, e.data.data.iScripts)
             ;(self as any).scriptLib = e.data.data
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break

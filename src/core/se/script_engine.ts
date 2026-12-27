@@ -6,6 +6,8 @@ import * as u from './script_utils'
 import symstd from './symstd'
 import TS from './script_ts'
 import { TimeSeries } from './script_std'
+import ColumnRun from './columns'
+import { checkScripts } from './shippedScripts'
 
 type ScriptDelta = Record<string, Record<string, unknown>>
 
@@ -111,6 +113,7 @@ class ScriptEngine {
 
         const initResult = this.init_state()
         if (!initResult) return
+        checkScripts(Object.values(this.map))
         this.init_map()
 
         if (Object.keys(this.map).length) {
@@ -133,6 +136,7 @@ class ScriptEngine {
             return
         }
 
+        checkScripts(Object.values(this.map))
         for (var id in delta) {
             if (!this.map[id]) continue
 
@@ -212,7 +216,6 @@ class ScriptEngine {
             for (var id in this.mods) {
                 this.mods[id].new_env?.(s.uuid, s)
             }
-
             s.env.build()
         } catch (err) {
             delete this.map[s.uuid]
@@ -385,12 +388,7 @@ class ScriptEngine {
             let start = this.start(ohlcv)
             this.shared.event = 'step'
 
-            for (var i = start; i < ohlcv.length; i++) {
-                if (i % 5000 === 0) await Utils.pause(0)
-                if (this.restarted()) {
-                    return
-                }
-
+            const bar = (i: number, ids: string[]) => {
                 this.iter = i - start
                 this.t = ohlcv[i][0]
                 this.step(ohlcv[i])
@@ -400,13 +398,30 @@ class ScriptEngine {
                     mfs1[m](sel)
                 }
 
-                for (var id of sel) this.map[id].env?.step?.()
+                for (var id of ids) this.map[id].env?.step?.()
 
                 for (var m = 0; m < mfs2.length; m++) {
                     mfs2[m](sel)
                 }
 
                 this.limit()
+            }
+
+            const columns = new ColumnRun(this, sel, ohlcv, start)
+
+            for (var i = start; i < ohlcv.length; i++) {
+                if (i % 5000 === 0) await Utils.pause(0)
+                if (this.restarted()) {
+                    return
+                }
+
+                const block = i === columns.next && columns.advance(i)
+                if (block) {
+                    for (var j = block.from; j < block.end; j++) bar(j, block.rest)
+                    i = block.end - 1
+                } else {
+                    bar(i, sel)
+                }
             }
 
             for (var id of sel) {
