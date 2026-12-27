@@ -1715,11 +1715,16 @@ async function openChartPage(t, deviceScaleFactor = 1) {
     return page
 }
 
-test('defers only superseded candle frames while a worker reply is pending', async t => {
+test('draws queued candles on the next frame by default', t => checkCandleFrames(t))
+test('draws queued candles on the next frame when deferral is disabled', t => checkCandleFrames(t, false))
+test('defers only superseded candle frames while a worker reply is pending', t => checkCandleFrames(t, true))
+
+async function checkCandleFrames(t, defer) {
     const page = await openChartPage(t)
-    await page.evaluate(() => window.createChart())
+    const config = defer === undefined ? undefined : { DEFER_CANDLE_REDRAWS: defer }
+    await page.evaluate(config => window.createChart(false, { config }), config)
     await waitForChart(page)
-    const result = await page.evaluate(async () => {
+    const result = await page.evaluate(async enabled => {
         const chart = window.chart
         // Step frames independently of the real worker and its message timing.
         const frames = new Map()
@@ -1811,10 +1816,15 @@ test('defers only superseded candle frames while a worker reply is pending', asy
                 await tick(184)
                 await frame()
                 counts.same = picture === window.chartPixels() && draws === 3
+                if (!enabled) break
             }
         }
         return counts
-    })
+    }, defer)
+    if (!defer) {
+        assert.deepEqual(result, { cheap: [6, 6], deadline: [1, 1, 2, 2, 4, 0], same: true })
+        return
+    }
     // Draws before and after the intervention and after drain, then pre-update
     // hooks, worker calls and rejections. Immediate also records the synchronous draw.
     assert.deepEqual(result, {
@@ -1830,7 +1840,7 @@ test('defers only superseded candle frames while a worker reply is pending', asy
         failedTail: [0, 0, 1, 1, 2, 2],
         destroy: [0, 0, 0, 0, 2, 3]
     })
-})
+}
 
 test('reuses candle and indicator pixels only while the view is unchanged', async t => {
     const page = await openChartPage(t)

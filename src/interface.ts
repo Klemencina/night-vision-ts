@@ -59,6 +59,7 @@ export interface Colors {
 }
 
 export interface ChartConfig {
+    DEFER_CANDLE_REDRAWS?: boolean
     DEFAULT_LEN?: number
     MINIMUM_LEN?: number
     TOOLBAR?: number
@@ -100,7 +101,7 @@ class NightVision {
     private _scriptsReady: Promise<unknown>
     private _resizeCleanup: (() => void) | null = null
     private _timers = new Set<ReturnType<typeof setTimeout>>()
-    private _backlog = { pending: 0, candlesOnly: true }
+    private _backlog?: { pending: number, candlesOnly: boolean }
     private _dataQueue: Promise<void> = Promise.resolve()
     private _history: HistoryLoading | null = null
     private _historyRevision = 0
@@ -670,7 +671,7 @@ class NightVision {
         try {
             candle = copyCandle(row)
         } catch (error) {
-            if (this._backlog.pending) this._backlog.candlesOnly = false
+            if (this._backlog) this._backlog.candlesOnly = false
             throw error
         }
         return this._queueData(async chart => {
@@ -686,10 +687,8 @@ class NightVision {
 
             // Rebuild the timeframe and worker state when starting an empty series.
             if (previousLength < 2) await chart.fullUpdate({ resetRange: !this.range?.length })
-            else {
-                // Custom draw functions can retain state between frames.
-                await this.se.updateData(this._scripts.length ? undefined : this._backlog)
-            }
+            else if (this._backlog && !this._scripts.length) await this.se.updateData(this._backlog)
+            else await this.se.updateData()
         }, true)
     }
 
@@ -925,9 +924,6 @@ class NightVision {
     }
 
     private _queueData<T>(operation: (chart: DataChart) => Promise<T>, candle = false): Promise<T> {
-        const backlog = this._backlog
-        backlog.pending++
-        backlog.candlesOnly &&= candle
         const pending = this._dataQueue.then(async () => {
             const chart = await this._readyChart()
             const result = await operation(chart)
@@ -936,8 +932,16 @@ class NightVision {
             return result
         })
         // A rejected request must not prevent later valid updates.
+        if (this.config?.DEFER_CANDLE_REDRAWS !== true) {
+            if (this._backlog) this._backlog.candlesOnly = false
+            this._dataQueue = pending.then(() => {}, () => {})
+            return pending
+        }
+        const backlog = this._backlog ??= { pending: 0, candlesOnly: true }
+        backlog.pending++
+        backlog.candlesOnly &&= candle
         const finish = () => {
-            if (--backlog.pending === 0) this._backlog = { pending: 0, candlesOnly: true }
+            if (--backlog.pending === 0) this._backlog = undefined
         }
         this._dataQueue = pending.then(finish, () => {
             backlog.candlesOnly = false

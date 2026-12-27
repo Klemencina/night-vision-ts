@@ -262,6 +262,30 @@ CSS margin for legend buttons
 Show remaining candle time
 
 
+## config.DEFER_CANDLE_REDRAWS {#config-defer-candle-redraws}
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Enable this if drawing the chart delays a burst of `updateCandle()` calls.
+
+```js
+const chart = new NightVision('chart', {
+    config: { DEFER_CANDLE_REDRAWS: true },
+    data: { panes: [{ overlays: [{ type: 'Candles', data: rows, settings: { precision: 2 } }] }] }
+})
+```
+
+The chart still processes every tick in order. With explicit precision on every
+overlay and no custom scripts, it can wait for newer prices before drawing an
+intermediate frame. This can reduce the number of chart update events and delay
+the visible result of an awaited tick while other ticks are queued.
+
+The chart checks each frame and stops waiting once four times the previous
+draw cost or 120 ms has elapsed since that draw started, whichever comes first.
+Scheduling and drawing can make the visible gap longer. Interactions and
+immediate updates keep their usual schedule.
+
 ## config.FONT
 
 - **Type:** `string`

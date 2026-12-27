@@ -7,11 +7,12 @@ window.sampleRows = (count = 80, start = 1704067200000) =>
         return [start + i * 60000, 100 + i, close + 4, close - 4, close, 1000 + i]
     })
 
-window.createChart = (indexBased = false, { empty = false, noMain = false } = {}) => {
+window.createChart = (indexBased = false, { empty = false, noMain = false, config } = {}) => {
     const data = empty ? [] : window.sampleRows()
     window.chart = new NightVision('chart', {
         id: 'browser-test',
         autoResize: true,
+        config,
         indexBased,
         colors: { candleUp: '#00ff00', candleDw: '#ff0000' },
         data: {

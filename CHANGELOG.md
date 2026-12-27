@@ -1,9 +1,9 @@
 ## Unreleased
 
-* Let queued candle updates catch up between expensive redraws. Chart update
-  events fire per redraw, so several ticks can share one event. An awaited tick
-  can appear a frame or more later while others are queued. The 120 ms scheduling
-  threshold does not guarantee a maximum time between visible frames.
+* Added `config.DEFER_CANDLE_REDRAWS`, off by default. Enable it to let a
+  busy candle feed catch up between expensive redraws. Chart update events
+  fire per redraw, so enabling this can reduce event counts. An awaited tick
+  can appear a frame or more later while others are queued.
 
 ## 0.7.0 (2026-11-26)
 

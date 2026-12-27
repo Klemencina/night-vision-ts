@@ -70,6 +70,7 @@
     let renderedPaneIds = ''
     let layout = $state.raw(null)
 
+    const deferCandles = initialProps.config.DEFER_CANDLE_REDRAWS === true
     let lastFlush = -Infinity
     let lastDrawMs = 0
     let candleBacklog = null
@@ -263,8 +264,10 @@
         if (disposed) return
         if (!opt || typeof opt !== 'object') opt = {}
         // Every request in the frame must belong to the same candle burst.
-        if (updateRaf == null) candleBacklog = opt.candleBacklog
-        if (opt.immediate || candleBacklog !== opt.candleBacklog) candleBacklog = null
+        if (deferCandles) {
+            if (updateRaf == null) candleBacklog = opt.candleBacklog
+            if (opt.immediate || candleBacklog !== opt.candleBacklog) candleBacklog = null
+        }
         let needsLayout = opt.layout !== false || opt.updateHash
         pendingUpdate.layout = pendingUpdate.layout || needsLayout
         pendingUpdate.emit = pendingUpdate.emit || emit
@@ -291,6 +294,7 @@
     function flushUpdate() {
         updateRaf = null
         if (disposed) return
+        if (!deferCandles) return drawUpdate()
         const now = performance.now()
         // A slow worker alone shouldn't throttle cheap draws. Auto precision
         // needs every layout sample, even during a backlog.
