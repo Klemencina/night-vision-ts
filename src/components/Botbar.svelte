@@ -207,7 +207,7 @@
 </script>
 
 <div class="nvjs-botbar" id={bbId} style={bbStyle}>
-    <canvas id={canvasId} bind:this={element}></canvas>
+    <canvas id={canvasId} bind:this={element} use:dpr.watchRestore={resizeWatch}></canvas>
 </div>
 
 <style>

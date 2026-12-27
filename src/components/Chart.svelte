@@ -105,7 +105,11 @@
     })
 
     onMount(() => {
+        const font = ctx.font
+        const restoreFont = () => { ctx.font = font }
+        ctx.canvas.addEventListener('contextrestored', restoreFont)
         initialization = initialize()
+        return () => ctx.canvas.removeEventListener('contextrestored', restoreFont)
     })
 
     onDestroy(() => {

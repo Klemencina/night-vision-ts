@@ -159,7 +159,6 @@
             return
         }
         ;[canvas, ctx] = dpr.setup(element, layout.width, layout.height)
-        canvas.addEventListener('contextrestored', invalidateCache)
         // Updates and input that came before the canvas was ready
         if (skipped) {
             update()
@@ -330,7 +329,7 @@
         if (!cacheCanvas) {
             cacheCanvas = document.createElement('canvas')
             cacheContext = cacheCanvas.getContext('2d')
-            cacheCanvas.addEventListener('contextlost', invalidateCache)
+            cacheCanvas.addEventListener('contextlost', releaseCache)
         }
         if (!cacheContext || cacheContext.isContextLost?.()) {
             releaseCache()
@@ -363,6 +362,7 @@
     function releaseCache() {
         invalidateCache()
         if (cacheCanvas) {
+            cacheCanvas.removeEventListener('contextlost', releaseCache)
             cacheCanvas.width = 0
             cacheCanvas.height = 0
         }
@@ -397,7 +397,7 @@
 </script>
 
 <div id={rrId} style={rrStyle} class="nvjs-canvas-rendrer">
-    <canvas id={canvasId} bind:this={element}></canvas>
+    <canvas id={canvasId} bind:this={element} use:dpr.watchRestore={resizeWatch}></canvas>
 </div>
 
 <style>
