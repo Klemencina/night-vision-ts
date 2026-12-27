@@ -5,6 +5,7 @@ import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import symstd from './symstd'
 import TS from './script_ts'
+import { onlyDisplay } from './displayProps'
 import { TimeSeries } from './script_std'
 
 type ScriptDelta = Record<string, Record<string, unknown>>
@@ -193,6 +194,45 @@ class ScriptEngine {
         await this.run(sel)
         this.drain_queues()
         this.send_state()
+    }
+
+    // Same messages and overlay order as exec_sel(), with the rows of the last
+    // run. Refuses before any change unless each edit only affects the specs.
+    async restyle(delta: ScriptDelta, settled: Set<string>): Promise<boolean> {
+        const rows = this.data.ohlcv?.data as number[][] | undefined
+        if (this.running || !rows?.length || this.iter !== rows.length - 1 ||
+            this.t !== rows[rows.length - 1][0] || Object.keys(this.mods).length) return false
+        const edits: { script: any; pane: any; ov: any }[] = []
+        for (const id of Object.keys(delta)) {
+            const script = settled.has(id) ? this.map[id] : undefined
+            const env = script?.env
+            if (!env || env.shared !== this.shared || script.overlay || !delta[id] ||
+                !onlyDisplay(script.code, script.props, delta[id])) return false
+            const outputs: any[] = Object.values(env.pane.name2ov)
+            const pane = ((self as any).paneStruct as PaneStruct[]).find(p => p.uuid === env.pane.selfId)
+            if (outputs.length !== 1 || !pane?.overlays?.includes(outputs[0])) return false
+            edits.push({ script, pane, ov: outputs[0] })
+        }
+        if (!edits.length) return false
+
+        const t1 = Utils.now()
+        this.send('engine-state', { running: true })
+        // Let a burst of edits merge, as it does during a calculation.
+        await Utils.pause(0)
+        for (const { script, pane, ov } of edits) {
+            Object.assign(script.props, delta[script.uuid])
+            // Live ticks hold this overlay object, so refill it in place.
+            script.env.init()
+            const { name = ov.name, settings = {}, props = {} } = script.env.output.specs
+            Object.assign(ov, { name, settings, props, uuid: Utils.uuid3() })
+            pane.overlays = pane.overlays.filter((x: any) => x !== ov)
+            pane.overlays.push(ov)
+        }
+        this.perf = Utils.now() - t1
+        this.send_state()
+        this.send('overlay-data', this.format_data())
+        this.send_state()
+        return true
     }
 
     clear_script_overlays(scriptId: string): void {

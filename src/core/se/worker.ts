@@ -71,11 +71,19 @@ function complete(e: WorkerMessage, type: string): void {
 // can supply live environments. Errors and other commands break the chain.
 let editRevision: number | undefined
 
+// Scripts whose rows come from a full run with no other command since then.
+// Custom sources could alter shared code, so they rule this out for good.
+let settled = new Set<string>()
+let customLoaded = false
+
 async function handleMessage(e: WorkerMessage): Promise<void> {
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
     editRevision = undefined
+    const reusable = settled
+    settled = new Set()
     switch (e.data.type) {
         case 'upload-scripts':
+            if (!e.data.data.builtinsOnly) customLoaded = true
             ;(self as any).scriptLib = e.data.data
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break
@@ -138,11 +146,13 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
         case 'exec-all-scripts':
             ;(self as any).paneStruct = e.data.data
             await se.exec_all()
+            if (!customLoaded) settled = new Set(Object.keys(se.map))
             editRevision = e.data.revision
             complete(e, 'exec-all-scripts-done')
             break
         case 'exec-sel':
-            await se.exec_sel(e.data.data)
+            if (!await se.restyle(e.data.data, reusable)) await se.exec_sel(e.data.data)
+            if (!customLoaded) settled = new Set([...reusable, ...Object.keys(e.data.data)])
             complete(e, 'exec-sel-done')
             break
         default:

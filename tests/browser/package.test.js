@@ -3034,3 +3034,93 @@ test('restored indicatorProps allow verified data assignments and colour changes
     assert.equal(result.assigned, result.expected)
     assert.equal(result.restored, result.expected)
 })
+
+test('recoloring in the settings window keeps values, live updates and later edits correct', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const second = await chart.addIndicator(0, { type: 'RSI' })
+        const first = chart.hub.panes()[0].scripts[0].uuid
+        const output = id => chart.hub.allOverlays().find(ov => ov.prod === id)
+        const sma = length => {
+            const rows = chart.hub.mainOv.data.slice(-length)
+            return rows.reduce((sum, row) => sum + row[4], 0) / length
+        }
+        const calls = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        let completed
+        chart.ww.exec = (type, data) => {
+            calls.push(type)
+            return completed = exec(type, data)
+        }
+        const element = async find => {
+            for (let i = 0; i < 200; i++) {
+                const found = find()
+                if (found) return found
+                await new Promise(resolve => setTimeout(resolve, 10))
+            }
+            throw new Error(`Missing element: ${find}`)
+        }
+        const panel = () => chart.root.querySelector('.nvjs-indicator-settings-panel')
+        const edit = async (selector, value) => {
+            const gear = await element(() => {
+                const index = chart.hub.panes()[0].overlays.indexOf(output(first))
+                const line = chart.root.querySelectorAll('.nvjs-legend-line')[index]
+                line?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 0 }))
+                return line?.querySelector('.nvjs-gear')
+            })
+            gear.click()
+            const input = await element(() => panel()?.querySelector(selector))
+            input.value = value
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            chart.root.querySelector('.nvjs-indicator-settings-btn-primary').click()
+            await completed
+            await element(() => !panel())
+        }
+        const rows = structuredClone(output(first).data)
+        const uuid = output(first).uuid
+        // The worker returns its own rows after a caller changes the chart's copy.
+        output(first).data[40][1] = -1
+        await edit('input[type=color] + input', '#123456')
+        const recolored = {
+            color: output(first).props.color,
+            rows: JSON.stringify(output(first).data) === JSON.stringify(rows),
+            fresh: output(first).uuid !== uuid,
+            order: chart.hub.allOverlays().filter(ov => ov.prod).map(ov => ov.prod === first ? 'SMA' : 'RSI')
+        }
+        const last = chart.hub.mainOv.data.at(-1)
+        await chart.updateCandle([last[0], 101, 135, 95, 120, 4000])
+        await chart.updateCandle([last[0] + 60000, 101, 135, 95, 121, 4000])
+        const live = [output(first).data.at(-2)[1], output(first).data.at(-1)[1], output(first).data.length]
+        const expected = [
+            (sma(6) * 6 - 121) / 5, sma(5), 81
+        ]
+        await edit('input[type=color] + input', '#654321')
+        await edit('input[type=number]', '7')
+        const resized = [output(first).data.at(-1)[1], output(first).props.color]
+        const seven = sma(7)
+        // The color request arrives while the length is still being calculated.
+        const running = chart.se.updateScriptProps({ [first]: { length: 9 } })
+        await Promise.all([running, chart.se.updateScriptProps({ [first]: { color: '#abcdef' } })])
+        const during = [output(first).data.at(-1)[1], output(first).props.color]
+        const nine = sma(9)
+        const other = output(second).data.length
+        chart.destroy()
+        return { calls, recolored, live, expected, resized, seven, during, nine, other }
+    })
+    assert.deepEqual(result.calls, [
+        'exec-sel', 'update-data', 'update-data', 'exec-sel', 'exec-sel', 'exec-sel', 'exec-sel'
+    ])
+    assert.deepEqual(result.recolored, {
+        color: '#123456', rows: true, fresh: true, order: ['RSI', 'SMA']
+    })
+    const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} ${expected}`)
+    result.live.forEach((value, i) => close(value, result.expected[i]))
+    close(result.resized[0], result.seven)
+    assert.equal(result.resized[1], '#654321')
+    close(result.during[0], result.nine)
+    assert.equal(result.during[1], '#abcdef')
+    assert.equal(result.other, 81)
+})
