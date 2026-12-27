@@ -45,7 +45,7 @@
     let ctx = $state(null) // Canvas context
     let mc = $state(null) // Hammer manager for time-scale zoom
     let dragState = $state(null) // { x } for horizontal pan
-    let rafPending = $state(null) // requestAnimationFrame id for throttled range-changed
+    let rangePending = false
 
     let width = $derived((layout.botbar || {}).width)
 
@@ -63,8 +63,6 @@
         disposed = true
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
-        if (rafPending != null) cancelAnimationFrame(rafPending)
-        rafPending = null
         if (mc) mc.destroy()
         mc = null
         dragState = null
@@ -113,10 +111,9 @@
         })
 
         function flushRangeChange() {
-            rafPending = null
-            if (disposed) return
+            if (disposed || !rangePending) return
+            rangePending = false
             events.emit('range-changed', props.range)
-            update()
         }
 
         mc.on('panmove', event => {
@@ -150,17 +147,12 @@
             let tMin = mainLayout.ti(data[l][0], l) - interval * 5.5
             props.range[0] = Utils.clamp(r0, -Infinity, tMin)
 
-            // Throttle: emit at most once per frame to avoid layout thrashing
-            if (rafPending == null) {
-                rafPending = requestAnimationFrame(flushRangeChange)
-            }
+            rangePending = true
+            events.emitSpec('chart', 'schedule-input', flushRangeChange)
         })
 
         mc.on('panend', () => {
-            if (rafPending != null) {
-                cancelAnimationFrame(rafPending)
-                flushRangeChange()
-            }
+            flushRangeChange()
             dragState = null
         })
 

@@ -3,6 +3,7 @@
     // Also, main event router, root of 'update' events
 
     import { onMount, onDestroy, untrack } from 'svelte'
+    import { cancelChart, scheduleChart } from '../core/chartFrame'
     import Cursor from '../core/cursor'
     import DataHub from '../core/dataHub'
     import MetaHub from '../core/metaHub'
@@ -70,18 +71,11 @@
     let renderedPaneIds = ''
     let layout = $state.raw(null)
 
-    let updateRaf = null
     let initialization = Promise.resolve()
     let disposed = false
     let cursorHideTimer = null
     let lastCursorTimestamp = null
-    let pendingUpdate = {
-        layout: false,
-        emit: false,
-        updateHash: false,
-        content: false,
-        refreshCursor: null
-    }
+    let pendingUpdate = null
 
     scan.calcIndexOffsets()
 
@@ -96,6 +90,7 @@
         events.on('chart:cursor-locked', onCursorLocked)
         events.on('chart:range-changed', onRangeChanged)
         events.on('chart:update-layout', update)
+        events.on('chart:schedule-input', scheduleFrame)
         events.on('chart:update-crosshair', () => update({ layout: false, cursorOnly: true }, false))
         events.on('chart:full-update', fullUpdate)
         return () => {
@@ -110,8 +105,7 @@
 
     onDestroy(() => {
         disposed = true
-        if (updateRaf !== null) cancelAnimationFrame(updateRaf)
-        updateRaf = null
+        cancelChart(flushUpdate)
         clearTimeout(cursorHideTimer)
         clearTimeout(storage.__afterAllId__)
         cursorHideTimer = null
@@ -259,6 +253,7 @@
     function update(opt = {}, emit = true) {
         if (disposed) return
         if (!opt || typeof opt !== 'object') opt = {}
+        pendingUpdate ??= {}
         let needsLayout = opt.layout !== false || opt.updateHash
         pendingUpdate.layout = pendingUpdate.layout || needsLayout
         pendingUpdate.emit = pendingUpdate.emit || emit
@@ -269,24 +264,21 @@
         if (opt.refreshCursor) pendingUpdate.refreshCursor ??= { emit }
 
         if (opt.immediate) {
-            if (updateRaf != null) {
-                cancelAnimationFrame(updateRaf)
-                updateRaf = null
-            }
+            cancelChart(flushUpdate, true)
             flushUpdate()
             return
         }
+        scheduleFrame()
+    }
 
-        if (updateRaf == null) {
-            updateRaf = requestAnimationFrame(flushUpdate)
-        }
+    function scheduleFrame(input) {
+        if (!disposed) scheduleChart(flushUpdate, input)
     }
 
     function flushUpdate() {
-        updateRaf = null
-        if (disposed) return
+        if (disposed || !pendingUpdate) return
         let { layout: needsLayout, emit, updateHash, content, refreshCursor } = pendingUpdate
-        pendingUpdate = { layout: false, emit: false, updateHash: false, content: false, refreshCursor: null }
+        pendingUpdate = null
 
         // Emit a global event (hook)
         if (emit) events.emit('$chart-pre-update')

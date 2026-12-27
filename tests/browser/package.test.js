@@ -344,6 +344,149 @@ test('selects the same index after fractional scrolling and a vertical mouse mov
     await expectSelection(epoch + 147000)
 })
 
+for (const target of ['grid', 'botbar']) {
+    test(`draws coalesced ${target} touch moves once in the first frame, even with a pending range change`, async t => {
+        const page = await browser.newPage()
+        t.after(() => page.close())
+        await page.goto(origin + '?format=umd')
+        await page.evaluate(() => window.createChart())
+        await waitForChart(page)
+        await page.waitForFunction(() => document.querySelector('.nvjs-grid canvas')?.style.touchAction === 'none')
+        const results = await page.evaluate(async target => {
+            const { chart } = window
+            const canvas = document.querySelector('.nvjs-grid canvas')
+            const input = document.querySelector(`.nvjs-${target} canvas`)
+            const send = (type, x) => input.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, pointerId: 1, pointerType: 'touch', buttons: 1, clientX: x, clientY: 100
+            }))
+            const frame = () => new Promise(requestAnimationFrame)
+            send('pointerdown', 200)
+            send('pointermove', 220)
+            await frame()
+            await frame()
+
+            const events = []
+            chart.events.on('test:$range-update', range => {
+                events.push('range')
+                chart.range = range.slice()
+            })
+            chart.events.on('test:$cursor-update', () => events.push('cursor'))
+            chart.events.on('test:$chart-pre-update', () => events.push('pre'))
+            chart.events.on('test:$chart-update', () => events.push('update'))
+            const ctx = canvas.getContext('2d')
+            const clear = ctx.clearRect.bind(ctx)
+            ctx.clearRect = (...args) => {
+                events.push('draw')
+                clear(...args)
+            }
+            const results = []
+            for (const x of [240, 260]) {
+                if (x === 260) chart.range = chart.range.slice()
+                send('pointermove', x)
+                send('pointermove', x + 5)
+                await frame()
+                results.push(events.splice(0))
+                await frame()
+                results.push(events.splice(0))
+            }
+            send('pointermove', 280)
+            chart.destroy()
+            await frame()
+            results.push(events)
+            return results
+        }, target)
+        const move = target === 'grid'
+            ? ['range', 'pre', 'cursor', 'draw', 'update']
+            : ['range', 'pre', 'draw', 'update']
+        assert.deepEqual(results, [move, [], move, [], []])
+    })
+}
+
+test('draws synced ranges together even when the peer already has a frame queued', async t => {
+    const { page } = await createSyncPair(t)
+    const frames = await page.evaluate(async () => {
+        const { source, peer } = window.syncPair
+        const frame = () => new Promise(requestAnimationFrame)
+        const canvas = document.querySelector('#source .nvjs-grid canvas')
+        const send = (type, x) => canvas.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, pointerId: 1, pointerType: 'touch', buttons: 1, clientX: x, clientY: 100
+        }))
+        send('pointerdown', 200)
+        send('pointermove', 220)
+        await frame()
+        await frame()
+        const draws = []
+        for (const [chart, other, id] of [[source, peer, 'source'], [peer, source, 'peer']]) {
+            chart.events.off('sync')
+            chart.events.on('sync:$range-update', range => { other.range = range })
+            const ctx = document.querySelector(`#${id} .nvjs-grid canvas`).getContext('2d')
+            const clear = ctx.clearRect.bind(ctx)
+            ctx.clearRect = (...args) => {
+                draws.push([id, ...chart.range])
+                clear(...args)
+            }
+        }
+        const frames = []
+        for (const x of [260, 310]) {
+            if (x === 310) peer.range = peer.range.slice()
+            send('pointermove', x)
+            await frame()
+            frames.push(draws.splice(0))
+            await frame()
+            frames.push(draws.splice(0))
+        }
+        return frames
+    })
+    for (const draws of [frames[0], frames[2]]) {
+        assert.deepEqual(draws.map(draw => draw[0]).sort(), ['peer', 'source'])
+        assert.deepEqual(draws[0].slice(1), draws[1].slice(1))
+    }
+    assert.deepEqual([frames[1], frames[3]], [[], []])
+})
+
+test('keeps grid and bottom-bar input through an immediate draw and a throwing range handler', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto(origin + '?format=umd')
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    await page.waitForFunction(() => document.querySelector('.nvjs-grid canvas')?.style.touchAction === 'none')
+    const result = await page.evaluate(async () => {
+        const { chart } = window
+        const frame = () => new Promise(requestAnimationFrame)
+        const send = (id, type, x) => {
+            const target = document.querySelector(id === 1 ? '.nvjs-grid canvas' : '.nvjs-botbar canvas')
+            target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, pointerId: id, pointerType: 'touch', buttons: 1, clientX: x, clientY: 100
+            }))
+        }
+        for (const id of [1, 2]) {
+            send(id, 'pointerdown', 200)
+            send(id, 'pointermove', 220)
+        }
+        await frame()
+        await frame()
+        const events = []
+        chart.events.on('test:$chart-update', () => events.push('draw'))
+        chart.events.on('test:$range-update', () => {
+            events.push('range')
+            if (events.length === 2) throw Error('range handler failed')
+        })
+        send(1, 'pointermove', 250)
+        send(2, 'pointermove', 260)
+        chart.events.emitSpec('chart', 'update-layout', { immediate: true })
+        const immediate = events.slice()
+        await frame()
+        const first = events.splice(0)
+        await frame()
+        return [immediate, first, events]
+    })
+    assert.deepEqual(result, [['draw'], ['draw', 'range', 'range', 'draw'], []])
+    assert.deepEqual(errors, ['range handler failed'])
+})
+
 test('updates the selected row alongside the timestamp during a locked pan', async t => {
     const { page, epoch, hover, expectSelection } = await createSyncPair(t, {
         indexBased: false, offsets: [0, 60, 120, 180]
