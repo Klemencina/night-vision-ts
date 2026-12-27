@@ -16,6 +16,7 @@
     import Pane from './Pane.svelte'
     import Botbar from './Botbar.svelte'
     import NoDataStub from './NoDataStub.svelte'
+    import IndicatorSettings from './IndicatorSettings.svelte'
 
     let { props = {} } = $props()
     let chartId = untrack(() => props.id)
@@ -71,6 +72,10 @@
     let chartRR = $state(0)
     let renderedPaneIds = ''
     let layout = $state.raw(null)
+    // Overlay and script type of the open settings window. Kept here because a
+    // data refresh rebuilds the legend, and new panes rebuild everything below.
+    let settingsOverlay = $state.raw(null)
+    let settingsType
 
     const deferCandles = initialProps.config.DEFER_CANDLE_REDRAWS === true
     let lastFlush = -Infinity
@@ -98,6 +103,7 @@
         events.on('chart:schedule-input', scheduleFrame)
         events.on('chart:update-crosshair', () => update({ layout: false, cursorOnly: true }, false))
         events.on('chart:full-update', fullUpdate)
+        events.on('chart:open-settings', openSettings)
         return () => {
             // Clean-up event listeners on 'chart' component
             events.off('chart')
@@ -334,11 +340,15 @@
         if (updateHash) scan.updatePanesHash()
 
         if (needsLayout) {
+            if (settingsOverlay) refreshSettings()
             remountPanes()
             // When only panes/overlays changed (e.g. script-produced overlays),
             // update layout and remake grid without re-running fullUpdate (loadScripts).
             const remake = scan.panesChanged()
-            if (remake) scan.updatePanesHash()
+            if (remake) {
+                scan.updatePanesHash()
+                updatePointers()
+            }
             layout = new Layout(chartProps, hub, meta)
             const prices = cursor.scales
             if (refreshCursor) refreshSelection(refreshCursor.emit, refreshCursor.delay)
@@ -357,6 +367,25 @@
         if (emit) events.emit('$chart-update')
     }
 
+    // Follow the indicator to its new overlay, or close the window without it.
+    // During a recalculation the script can exist without an overlay.
+    function refreshSettings() {
+        const { prod } = settingsOverlay
+        const script = findScript(prod)
+        const current = hub.allOverlays().find(ov => ov.prod === prod)
+        if (script?.type !== settingsType || (!script && !current)) settingsOverlay = null
+        else if (current) settingsOverlay = current
+    }
+
+    function openSettings(overlay) {
+        settingsOverlay = overlay
+        settingsType = findScript(overlay.prod)?.type
+    }
+
+    function findScript(uuid) {
+        return hub.panes().flatMap(pane => pane.scripts || []).find(s => s.uuid === uuid)
+    }
+
     // Refresh overlay instances and layout while preserving indicator history.
     export function refreshPresentation(opt = {}) {
         if (disposed) return
@@ -364,6 +393,7 @@
             rangeUpdate(scan.defaultRange())
             hub.updateRange(range)
         }
+        updatePointers()
         // Overlay constructors can capture props and register metadata.
         meta.init(props)
         meta.restore()
@@ -421,6 +451,8 @@
     // TODO: update only panes with overlay changes.
     export async function fullUpdate(opt = {}) {
         if (disposed) return
+        // Its fields must not reach an indicator of another type
+        if (settingsOverlay) refreshSettings()
         const series = props.config.CANDLES_FIRST === true && !hub.se.chart.scripts.length && opt.series
         const replace = series === 'replace'
         const previous = scan.main
@@ -434,8 +466,13 @@
         if (!range.length || opt.resetRange || ibc) {
             rangeUpdate(scan.defaultRange())
         }
+        let shift
         // History prepends shift bar indices while keeping the same candles visible.
-        if (opt.range) rangeUpdate(opt.range)
+        if (opt.range) {
+            shift = opt.range[0] - range[0]
+            rangeUpdate(opt.range)
+        }
+        updatePointers(shift)
         scan.calcIndexOffsets()
         hub.calcSubset(range)
         hub.init(hub.data)
@@ -486,6 +523,7 @@
         if (disposed || (preview && source !== hub.data)) return
         if (preview && reuse) resetMeta()
         scan.updatePanesHash()
+        updatePointers()
         update({ immediate: true, refreshCursor: true })
         events.emit('remake-grid')
     }
@@ -494,6 +532,12 @@
     function rangeUpdate($range) {
         range = $range
         chartProps.range = range // Instant update
+    }
+
+    // Pointers hold the range array and may be in the middle of a drag.
+    // Call this before the first layout of a refresh.
+    function updatePointers(shift) {
+        events.emit('update-view', { range, interval, timeFrame, shift })
     }
 </script>
 
@@ -515,6 +559,15 @@
         {/if}
     </div>
 {/key}
+{#if settingsOverlay}
+    {#key settingsOverlay.prod}
+        <IndicatorSettings
+            props={chartProps}
+            overlay={settingsOverlay}
+            onClose={() => (settingsOverlay = null)}
+        />
+    {/key}
+{/if}
 
 <style>
 </style>

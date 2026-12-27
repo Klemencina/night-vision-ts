@@ -9,7 +9,6 @@
 
     import { onMount, onDestroy, untrack } from 'svelte'
     import LegendControls from './LegendControls.svelte'
-    import IndicatorSettings from './IndicatorSettings.svelte'
     import Events from '../core/events'
     import DataHub from '../core/dataHub'
     import MetaHub from '../core/metaHub'
@@ -38,7 +37,6 @@
     let ctrlRef = $state(null) // Reference to the legend controls
     let selected = $state(false)
     let display = $state(untrack(() => ov.settings.display !== false))
-    let showSettings = $state(false)
 
     let updId = $derived(`ll-${gridId}-${ov.id}`)
 
@@ -177,7 +175,7 @@
     }
 
     function onSettingsClick() {
-        showSettings = true
+        events.emitSpec('chart', 'open-settings', ov)
     }
 
     function isFirstScriptOverlay() {
@@ -289,15 +287,6 @@
             />
         {/if}
     </div>
-
-    {#if isIndicator && isFirstScriptOverlay() && showSettings}
-        <IndicatorSettings
-            {props}
-            overlay={ov}
-            paneId={gridId}
-            onClose={() => (showSettings = false)}
-        />
-    {/if}
 {/if}
 
 <style>

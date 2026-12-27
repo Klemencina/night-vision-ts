@@ -39,6 +39,7 @@
     let disposed = false
     let attachTimer = null
     let generation = 0
+    let scrollLocked = false // By a drawing tool
 
     // EVENT INTEFACE
     $effect(() => {
@@ -48,6 +49,8 @@
         events.on(`${subscriptionId}:remake-grid`, make)
         events.on(`${subscriptionId}:propagate`, propagate)
         events.on(`${subscriptionId}:run-grid-task`, onTask)
+        events.on(`${subscriptionId}:update-view`, view => input?.updateView(view))
+        events.on(`${subscriptionId}:scroll-lock`, flag => (scrollLocked = flag))
         return () => {
             events.off(subscriptionId)
         }
@@ -83,11 +86,17 @@
 
         // console.log(`Grid ${id} re-made`)
 
-        detachInputs()
+        // A refresh resets drawing tools and their scroll lock. End their press
+        // too, or the rest of it would move the chart.
+        if (input?.toolPress || (scrollLocked && !meta.scrollLock)) {
+            scrollLocked = false
+            detachInputs()
+        }
         destroyLayers()
 
         layers = makeLayers()
         renderers = mergeByCtx()
+        input?.layersReplaced()
 
         // Attach input to the last renderer
         let last = renderers[renderers.length - 1]
@@ -95,9 +104,12 @@
             attachTimer = setTimeout(() => {
                 attachTimer = null
                 if (!disposed && currentGeneration === generation && last.ref) {
-                    // TODO: when grid is 're-made', input
-                    // internal state is lost, need to store it,
-                    // or just reuse the input instance
+                    // Canvases outlive a remake, so a drag in progress can too
+                    if (input && last.ref.getInput() === input) {
+                        input.refresh(props)
+                        return
+                    }
+                    detachInputs()
                     last.ref.attach((input = new Pointer()))
                 }
             })
@@ -206,7 +218,7 @@
 
     function update($layout = layout, cursorOnly = false) {
         if (disposed) return
-        if (input) input.layout = $layout
+        input?.setLayout($layout)
         for (var l of layers) {
             // Update environment variables
             l.env.update(l.ovSrc, $layout, props)

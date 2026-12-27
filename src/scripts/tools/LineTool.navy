@@ -15,6 +15,11 @@ init() {
     }
 }
 
+// A replaced overlay no longer hears the mouse, so it can't tell a pan from a hold
+destroy() {
+    clearTimeout(timeId)
+}
+
 draw(ctx) {
     for (var line of Object.values(lines)) {
         line.draw(ctx)

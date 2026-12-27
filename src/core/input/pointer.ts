@@ -38,6 +38,14 @@ interface Props {
     }
     range: number[]
     interval: number
+    timeFrame?: number
+}
+
+interface View {
+    range: number[]
+    interval: number
+    timeFrame?: number
+    shift?: number
 }
 
 interface Comp {
@@ -59,12 +67,14 @@ interface Drug {
     y_r?: number[]
     B: number
     t0: number
+    dx?: number // Distance applied so far, px
     recentMoves: { t: number; x: number }[]
 }
 
 interface Pinch {
     t: number
     r: number[]
+    scale?: number // Scale applied so far
 }
 
 interface Cursor {
@@ -86,6 +96,7 @@ export default class Input {
     oldMeta: Record<string, any>
     range!: number[]
     interval!: number
+    timeFrame?: number
     offsetX: number
     offsetY: number
     deltas: number
@@ -99,8 +110,10 @@ export default class Input {
     pinch: Pinch | null
     fade?: FrameAnimation
     trackpad?: boolean
+    toolPress = false // An overlay took the press, e.g. a drawing tool
     pendingPan?: { x: number; y: number }
     pendingPinchScale?: number
+    private resizing: 'refresh' | 'last' | null = null
     private disposed = false
     private cursorLocked = false
     private setupGeneration = 0
@@ -144,6 +157,7 @@ export default class Input {
         this.oldMeta = {} // TODO: implement
         this.range = this.props.range
         this.interval = this.props.interval
+        this.timeFrame = this.props.timeFrame
         this.offsetX = 0
         this.offsetY = 0
         this.deltas = 0 // Wheel delta events
@@ -162,6 +176,85 @@ export default class Input {
         await this.listeners(generation)
         if (this.disposed || generation !== this.setupGeneration) return
         this.mouseEvents('addEventListener')
+    }
+
+    // The grid rebuilt its layers on the same canvas. Keep the listeners and the
+    // gesture in progress, reset the rest like a new pointer.
+    refresh(props: Props): void {
+        if (this.disposed || !this.props) return
+        this.props = props
+        this.cursor = {}
+        this.oldMeta = {}
+        this.offsetX = 0
+        this.offsetY = 0
+        this.deltas = 0
+        this.trackpad = undefined
+        const { resizing } = this
+        this.updateView(props)
+        this.resizing = resizing
+    }
+
+    // The chart has a new range array or interval. Gestures continue from there:
+    // moved by `shift` when candles got new indices, or reset to another range.
+    updateView({ range, interval, timeFrame, shift }: View): void {
+        if (this.disposed || !this.range) return
+        this.resizing = 'refresh'
+        const { drug, pinch } = this
+        const replaced = range !== this.range
+        const rescaled = interval !== this.interval || timeFrame !== this.timeFrame
+        this.interval = interval
+        this.timeFrame = timeFrame
+        // The speed was measured in the old view
+        if (shift === undefined && (replaced || rescaled)) this.stopFade()
+        if (!replaced) return
+        if (!range.length) {
+            // No data left to move
+            this.drug = this.pinch = null
+            return
+        }
+        if (shift !== undefined) {
+            for (const gesture of [drug, pinch]) {
+                if (gesture) gesture.r = gesture.r.map(x => x + shift)
+            }
+        } else {
+            const t = range[1] - range[0]
+            if (drug) {
+                const dt = (t * (drug.dx ?? 0)) / this.layout.width
+                drug.t = t
+                drug.r = [range[0] - dt, range[1] - dt]
+            }
+            if (pinch) {
+                const scale = pinch.scale ?? 1
+                const d = (t * scale - t) * 0.5
+                pinch.t = t * scale
+                pinch.r = [range[0] - d, range[1] + d]
+            }
+        }
+        this.range = range
+    }
+
+    // The layers were rebuilt. The next layout is the last one of the refresh.
+    layersReplaced(): void {
+        this.resizing = 'last'
+    }
+
+    // Other prices can resize the sidebar. If a refresh did that, keep the
+    // distance moved so far. Otherwise a drag depends on the current width only.
+    setLayout(layout: Layout): void {
+        const previous = this.layout
+        this.layout = layout
+        if (!this.resizing || layout === previous) return
+        if (this.resizing === 'last') this.resizing = null
+        const { drug } = this
+        if (!drug || !previous || previous.width === layout.width) return
+        const moved = drug.t * (drug.dx ?? 0)
+        const diff = moved / previous.width - moved / layout.width
+        drug.r = drug.r.map(ti => ti + diff)
+    }
+
+    private stopFade(): void {
+        this.fade?.stop()
+        this.fade = undefined
     }
 
     mouseEvents(cmd: 'addEventListener' | 'removeEventListener'): void {
@@ -261,6 +354,7 @@ export default class Input {
                 this.panFade()
             }
             this.drug = null
+            this.toolPress = false
             this.setCursorLocked(false)
         })
 
@@ -347,6 +441,7 @@ export default class Input {
     mouseup(event: MouseEvent): void {
         event = Utils.adjustMouse(event, this.canvas)
         this.drug = null
+        this.toolPress = false
         this.setCursorLocked(false)
         this.propagate('mouseup', event)
     }
@@ -355,7 +450,9 @@ export default class Input {
         event = Utils.adjustMouse(event, this.canvas)
         if (Utils.isMobile) return
         this.setCursorLocked(true)
+        const handled = event.defaultPrevented
         this.propagate('mousedown', event)
+        this.toolPress = !handled && event.defaultPrevented
         if (event.defaultPrevented) return
         this.events.emit('grid-mousedown', [this.gridId, event])
     }
@@ -532,7 +629,9 @@ export default class Input {
     mousedrag(x: number, y: number, deferChange = false): boolean {
         if (this.meta.scrollLock) return false
 
-        let dt = (this.drug!.t * (this.drug!.x - x)) / this.layout.width
+        let drug = this.drug!
+        drug.dx = drug.x - x
+        let dt = (drug.t * drug.dx) / this.layout.width
         let d$ = this.layout.$hi - this.layout.$lo
         d$ *= (this.drug!.y - y) / this.layout.height
         let offset = this.drug!.o + d$
@@ -573,6 +672,7 @@ export default class Input {
         if (scale > 1 && data.length <= this.MIN_ZOOM) return false
         if (scale < 1 && data.length > this.MAX_ZOOM) return false
 
+        this.pinch!.scale = scale
         let t = this.pinch!.t
         let nt = (t * 1) / scale
 
@@ -606,11 +706,12 @@ export default class Input {
 
         let l = data.length - 1
         let range = this.range
-        let layout = this.layout
+        // The layout still has the old mode until a recalculation ends
+        const ti = (i: number) => (this.hub.indexBased ? i : data[i][0])
 
-        range[0] = Utils.clamp(range[0], -Infinity, layout.ti(data[l][0], l) - this.interval * 5.5)
+        range[0] = Utils.clamp(range[0], -Infinity, ti(l) - this.interval * 5.5)
 
-        range[1] = Utils.clamp(range[1], layout.ti(data[0][0], 0) + this.interval * 5.5, Infinity)
+        range[1] = Utils.clamp(range[1], ti(0) + this.interval * 5.5, Infinity)
 
         this.events.emit('range-changed', range)
     }
