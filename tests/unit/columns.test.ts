@@ -83,7 +83,7 @@ beforeAll(async () => {
     types = fast.lib.builtIns
     kernels = await import('../../src/core/se/columnKernels')
     sourceHash = (await import('../../src/core/se/shippedScripts')).sourceHash
-})
+}, 60000) // Loads the engine twice, which takes a while on a busy machine
 afterEach(() => vi.restoreAllMocks())
 
 /** Path of the first difference. 0 & -0, holes & undefined, sizes & orders are different */
