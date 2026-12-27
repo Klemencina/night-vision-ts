@@ -260,6 +260,20 @@
         updateCursorEvent({ x, y, gridId, mode, visible }, emit, true)
     }
 
+    // A new layout can put another price under a resting crosshair.
+    function updateCursorPrices() {
+        const grid = layout.grids?.[cursor.gridId]
+        // A collapsed pane has no axis to read.
+        if (!cursor.scales || !(grid?.height > 0)) return
+        const prices = {}
+        for (const scale of Object.values(grid.scales)) {
+            const id = scale.scaleSpecs.id
+            const price = cursor.y2value(cursor.y, scale)
+            prices[id] = Number.isFinite(price) ? price : cursor.scales[id]
+        }
+        cursor.scales = prices
+    }
+
     function update(opt = {}, emit = true) {
         if (disposed) return
         if (!opt || typeof opt !== 'object') opt = {}
@@ -326,7 +340,10 @@
             const remake = scan.panesChanged()
             if (remake) scan.updatePanesHash()
             layout = new Layout(chartProps, hub, meta)
+            const prices = cursor.scales
             if (refreshCursor) refreshSelection(refreshCursor.emit, refreshCursor.delay)
+            // A selection refresh usually recalculates the prices too.
+            if (cursor.scales === prices) updateCursorPrices()
             events.emit('update-pane', layout) // Update all panes
             events.emitSpec('botbar', 'update-bb', layout)
             if (remake) events.emit('remake-grid')
