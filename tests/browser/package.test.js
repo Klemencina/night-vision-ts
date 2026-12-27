@@ -3480,3 +3480,37 @@ for (const change of ['a tick', 'a queued edit', 'new chart data']) {
         assert.deepEqual(result.actual, result.expected)
     })
 }
+
+test('edits recalculate rows written by a removed custom overlay', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const settle = async () => {
+            await chart._scriptsReady
+            await chart.exportState()
+            for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+        }
+        const first = () => chart.hub.allOverlays().find(ov => ov.prod).data[20][1]
+        const expected = first()
+        chart.scripts = [{ code: `// Navy ~ 0.2-lite
+[OVERLAY name=RowMarker, ctx=Canvas, version=1.0.0]
+draw(ctx) {
+    for (const ov of $core.hub.allOverlays()) if (ov.prod && ov.data[20]) ov.data[20][1] = -55
+}` }]
+        await settle()
+        await chart.addOverlay(0, { type: 'RowMarker', data: [] })
+        await settle()
+        const written = first()
+        chart.scripts = []
+        await settle()
+        await chart.addIndicator(0, { type: 'RSI' })
+        await settle()
+        const edited = first()
+        chart.destroy()
+        return { expected, written, edited }
+    })
+    assert.equal(result.written, -55)
+    assert.equal(result.edited, result.expected)
+})
