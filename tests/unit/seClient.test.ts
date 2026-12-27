@@ -200,6 +200,27 @@ describe('selective indicator edits', () => {
         return { client, ww, panes, main, scripts }
     }
 
+    it('allows only one level of plain saved indicator options with lossless JSON values', async () => {
+        const { client, ww, scripts } = setup()
+        const saved = { length: 2, colors: ['red', 'blue'] }
+        scripts[0].settings = { indicatorProps: saved }
+        await client.uploadAndExec()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['a', 'b'] }))
+
+        const custom = Object.defineProperty({}, 'toJSON', { value: () => saved })
+        for (const settings of [
+            { other: saved }, { indicatorProps: { nested: saved } }, { indicatorProps: [saved] },
+            { indicatorProps: { colors: [saved] } }, { indicatorProps: custom },
+            ...[-0, NaN, Infinity, -Infinity].map(length => ({ indicatorProps: { length } }))
+        ]) {
+            scripts[0].settings = settings
+            await client.uploadAndExec()
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        }
+    })
+
     it('matches duplicate types by UUID, pane and definition and checks every historical value', async () => {
         const { client, ww, scripts, panes, main } = setup()
         await client.uploadAndExec()

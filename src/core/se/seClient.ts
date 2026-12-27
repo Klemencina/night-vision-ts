@@ -26,11 +26,17 @@ const independent = new Set([
 ])
 
 // Use JSON keys only for plain options that round-trip without coercion.
-function simpleOptions(options?: Record<string, unknown>): boolean {
+function simpleOptions(options: unknown, settings = false): boolean {
     const scalar = (v: unknown) => v === null || typeof v === 'string' || typeof v === 'boolean' ||
         typeof v === 'number' && Number.isFinite(v) && !Object.is(v, -0)
-    return !!options && Object.getPrototypeOf(options) === Object.prototype &&
-        Object.values(options).every(v => scalar(v) || Array.isArray(v) && Array.from(v).every(scalar))
+    if (!options || typeof options !== 'object' || Object.getPrototypeOf(options) !== Object.prototype ||
+        'toJSON' in options) return false
+    return Object.entries(options).every(([key, value]) => {
+        if (scalar(value)) return true
+        if (Array.isArray(value)) return !('toJSON' in value) && Array.from(value).every(scalar)
+        // The settings dialog saves one copy of the script props here.
+        return settings && key === 'indicatorProps' && simpleOptions(value)
+    })
 }
 
 function validId(id?: string): id is string {
@@ -47,7 +53,7 @@ function scriptKeys(panes: Pane[]): Map<string, string> | undefined {
             const { uuid, type, props, settings } = script
             if (!validId(uuid) || keys.has(uuid) || !type ||
                 !independent.has(type) || 'overlay' in script) return
-            if (!simpleOptions(props) || !simpleOptions(settings)) return
+            if (!simpleOptions(props) || !simpleOptions(settings, true)) return
             keys.set(uuid, JSON.stringify([pane.uuid, type, props, settings]))
         }
     }
