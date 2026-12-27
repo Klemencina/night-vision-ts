@@ -16,6 +16,7 @@
     let disposed = false
     let setupFrame = null
     let attachFrame = null
+    let wasEmpty = false // No size at the first setup
     // Limit the extra bitmap to 32 MiB of RGBA pixels per renderer.
     const maxCachePixels = 8 * 1024 * 1024
     let cacheCanvas = null
@@ -58,6 +59,7 @@
         }
     })
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let input = $state(null) // Input attacher to the renderer
@@ -97,7 +99,8 @@
             if (attachFrame !== null) return
             attachFrame = requestAnimationFrame(() => {
                 attachFrame = null
-                if (!disposed && input === $input) attach($input)
+                // An empty grid has no canvas yet, setup() attaches the input later
+                if (!disposed && canvas && input === $input) attach($input)
             })
             return
         }
@@ -133,15 +136,14 @@
 
     function setup() {
         if (disposed) return
-        if (!layout.width || !layout.height) return
-        let result = dpr.setup(canvasId, layout.width, layout.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
+        if (!layout.width || !layout.height) {
+            wasEmpty = true
             return
         }
-        ;[canvas, ctx] = result
-        //update()
+        ;[canvas, ctx] = dpr.setup(element, layout.width, layout.height)
+        // Updates and input that came while the grid was empty
+        if (wasEmpty) update()
+        if (input && attachFrame === null) attach(input)
     }
 
     function updateCursor($layout = layout) {
@@ -328,7 +330,8 @@
 
     // TODO: potential performance improvement
     function resizeWatch() {
-        if (disposed || !canvas) return
+        if (disposed) return
+        if (!canvas) return scheduleSetup()
         if (dpr.resize(canvas, ctx, layout.width, layout.height)) {
             update()
         }
@@ -336,7 +339,7 @@
 </script>
 
 <div id={rrId} style={rrStyle} class="nvjs-canvas-rendrer">
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
 </div>
 
 <style>

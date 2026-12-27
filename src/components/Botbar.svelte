@@ -41,6 +41,7 @@
     height: ${(layout.botbar || {}).height}px;
 `)
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let mc = $state(null) // Hammer manager for time-scale zoom
@@ -82,13 +83,7 @@
         if (disposed) return
         let botbar = layout.botbar
         if (!botbar) return
-        let result = dpr.setup(canvasId, botbar.width, botbar.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
-            return
-        }
-        ;[canvas, ctx] = result
+        ;[canvas, ctx] = dpr.setup(element, botbar.width, botbar.height)
         update()
         setupTimeScaleZoom().catch(error => {
             if (!disposed) console.warn('Time scale setup failed:', error)
@@ -212,7 +207,7 @@
 </script>
 
 <div class="nvjs-botbar" id={bbId} style={bbStyle}>
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
 </div>
 
 <style>

@@ -2199,3 +2199,141 @@ for (const density of [1.25, 2]) {
         assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
     })
 }
+
+// Builds the same chart in different places. `n` counts animation-frame callbacks.
+async function openPlacementPage(t) {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 600 }, deviceScaleFactor: 2 })
+    const problems = []
+    page.on('pageerror', error => problems.push(error.message))
+    page.on('console', message => {
+        if (['warning', 'error'].includes(message.type())) problems.push(message.text())
+    })
+    t.after(async () => {
+        await page.close()
+        assert.deepEqual(problems, [])
+    })
+    await page.goto(origin)
+    await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const requestFrame = window.requestAnimationFrame.bind(window)
+        let frames = 0
+        window.requestAnimationFrame = callback => requestFrame(time => {
+            frames++
+            callback(time)
+        })
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+        const canvases = root => [...root.querySelectorAll('canvas')]
+        window.placement = {
+            wait,
+            canvases,
+            create(id, target, options = {}) {
+                return new NightVision(target, {
+                    id, width: 700, height: 360, config: { CANDLE_TIME: false }, ...options,
+                    data: { panes: [
+                        { overlays: [{ type: 'Candles', data: window.sampleRows() }] },
+                        { overlays: [{ type: 'Spline', data: window.sampleRows().map(row => [row[0], row[4]]) }] }
+                    ] }
+                })
+            },
+            pixels: root => canvases(root).map(canvas => canvas.toDataURL()),
+            async idleFrames() {
+                await wait(400)
+                const before = frames
+                await wait(300)
+                return frames - before
+            }
+        }
+    })
+    return page
+}
+
+test('detached charts stop requesting frames and match an attached chart once shown', async t => {
+    const page = await openPlacementPage(t)
+    const result = await page.evaluate(async () => {
+        const { create, pixels, idleFrames, wait } = window.placement
+        const host = document.getElementById('chart')
+        const [attached, late, removed, unused] = Array.from({ length: 4 }, () => document.createElement('div'))
+        host.append(attached, removed)
+        create('attached', attached)
+        create('late', late)
+        const removedChart = create('removed', removed)
+        const unusedChart = create('unused', unused)
+        await wait(300)
+        removed.remove()
+        removedChart.colors = {} // Mounts new canvases outside the document
+        const idle = await idleFrames()
+        unusedChart.destroy()
+        host.append(late, removed)
+        await wait(100)
+        return {
+            idle,
+            late: JSON.stringify(pixels(late)) === JSON.stringify(pixels(attached)),
+            removed: JSON.stringify(pixels(removed)) === JSON.stringify(pixels(attached)),
+            unused: unused.childElementCount
+        }
+    })
+    assert.deepEqual(result, { idle: 0, late: true, removed: true, unused: 0 })
+})
+
+test('charts in shadow roots draw, measure text and follow the pointer', async t => {
+    const page = await openPlacementPage(t)
+    const result = await page.evaluate(async () => {
+        const { create, canvases, pixels, idleFrames } = window.placement
+        const attached = document.createElement('div')
+        document.getElementById('chart').append(attached)
+        create('attached', attached)
+        const targets = [0, 1].map(() => {
+            const host = document.createElement('div')
+            document.body.prepend(host)
+            const target = document.createElement('div')
+            host.attachShadow({ mode: 'open' }).append(target)
+            return target
+        })
+        window.shadowCharts = targets.map((target, i) => create(`shadow-${i}`, target))
+        // Same ids as in the other root
+        for (const canvas of canvases(targets[1])) canvas.id = canvas.id.replace('shadow-1', 'shadow-0')
+        const idle = await idleFrames()
+        const expected = JSON.stringify(pixels(attached))
+
+        // Some browsers block text metrics. The DOM fallback has to work here too.
+        const context = canvases(targets[0])[0].getContext('2d')
+        const { width } = context.measureText('100.00')
+        context.measureTextOrg = () => ({ width: 0 })
+        const fallback = context.measureText('100.00').width
+        return { idle, same: targets.map(target => JSON.stringify(pixels(target)) === expected), width, fallback }
+    })
+    assert.deepEqual({ idle: result.idle, same: result.same }, { idle: 0, same: [true, true] })
+    assert.ok(Math.abs(result.width - result.fallback) < 3, JSON.stringify(result))
+
+    const box = await page.evaluate(() => {
+        const { x, y } = window.shadowCharts[1].root.querySelector('.nvjs-grid canvas').getBoundingClientRect()
+        return { x, y, range: window.shadowCharts[1].range[0] }
+    })
+    await page.mouse.move(box.x + 200, box.y + 80)
+    await page.waitForFunction(() => window.shadowCharts[1].cursor.pointerX > 190)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 260, box.y + 80, { steps: 4 })
+    await page.mouse.up()
+    await page.waitForFunction(range => window.shadowCharts[1].range[0] < range, box.range)
+    assert.equal(await page.evaluate(() => Number.isFinite(window.shadowCharts[0].cursor.pointerX)), false)
+})
+
+test('a grid without height waits for its size and then draws and takes input', async t => {
+    const page = await openPlacementPage(t)
+    const result = await page.evaluate(async () => {
+        const { create, pixels, idleFrames, wait } = window.placement
+        const [normal, empty] = [0, 1].map(() => document.createElement('div'))
+        document.getElementById('chart').append(empty, normal)
+        create('normal', normal)
+        window.chart = create('empty', empty, { height: 28 }) // Only the time scale fits
+        const idle = await idleFrames()
+        const heights = window.chart.layout.grids.map(grid => grid.height)
+        window.chart.height = 360
+        await wait(200)
+        return { idle, heights, same: JSON.stringify(pixels(empty)) === JSON.stringify(pixels(normal)) }
+    })
+    assert.deepEqual(result, { idle: 0, heights: [0, 0], same: true })
+    const box = await page.locator('#empty .nvjs-grid canvas').first().boundingBox()
+    await page.mouse.move(box.x + 200, box.y + 80)
+    await page.waitForFunction(() => window.chart.cursor.pointerX > 190)
+})

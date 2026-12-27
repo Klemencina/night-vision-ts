@@ -64,6 +64,7 @@
 `)
     let scale = $state.raw(null)
 
+    let element = $state(null) // Bound canvas, set up as `canvas`
     let canvas = $state(null) // Canvas ref
     let ctx = $state(null) // Canvas context
     let mc = $state(null) // Mouse controller
@@ -107,13 +108,7 @@
     async function setup() {
         if (disposed) return
         if (!layout.sbMax || !layout.height) return
-        let result = dpr.setup(canvasId, layout.sbMax[S], layout.height)
-        if (!result[0]) {
-            // Canvas not ready, retry
-            scheduleSetup()
-            return
-        }
-        ;[canvas, ctx] = result
+        ;[canvas, ctx] = dpr.setup(element, layout.sbMax[S], layout.height)
 
         scale = getCurrentScale()
         update()
@@ -311,7 +306,8 @@
     }
 
     function resizeWatch() {
-        if (disposed || !canvas) return
+        if (disposed) return
+        if (!canvas) return scheduleSetup()
         if (dpr.resize(canvas, ctx, layout.sbMax[S], layout.height)) {
             update()
         }
@@ -434,7 +430,7 @@
     onmouseover={onMouseOver}
     onmouseleave={onMouseLeave}
 >
-    <canvas id={canvasId}></canvas>
+    <canvas id={canvasId} bind:this={element}></canvas>
     {#if scales.length > 1 && showSwitch}
         <ScaleSelector {id} {props} {layout} {scales} {side} />
     {/if}
