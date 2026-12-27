@@ -82,6 +82,8 @@ class ScriptEngine {
     data_size!: number
     range!: [number, number]
     custom_main: TimeSeries | null
+    // Custom code can change anything in this worker, so this never resets
+    ranCustom = false
 
     constructor() {
         this.map = {}
@@ -124,7 +126,9 @@ class ScriptEngine {
 
     // Built-ins create their overlays on the first bar, in execution order.
     // Keep the actual overlay objects captured by Pane.paneLib for live ticks.
-    async edit_scripts(panes: PaneStruct[], keep: string[]): Promise<void> {
+    // Custom overlays can draw from and write to any row on the main thread,
+    // so `fresh` replaces retained output too, as a full run would.
+    async edit_scripts(panes: PaneStruct[], keep: string[], fresh = false): Promise<void> {
         const previous = this.map
         const retained = new Set(keep)
         const oldPanes: PaneStruct[] = (self as any).paneStruct
@@ -152,6 +156,10 @@ class ScriptEngine {
         }
         const data = this.format_data()
         for (const pane of data) {
+            if (fresh) {
+                for (const ov of pane.overlays) ov.uuid = Utils.uuid3()
+                continue
+            }
             pane.overlays = pane.overlays.map((ov: any) =>
                 retained.has(ov.prod) ? { ...ov, data: null } : ov)
         }
@@ -209,6 +217,7 @@ class ScriptEngine {
             delete this.map[s.uuid]
             return
         }
+        if (!script.builtIn) this.ranCustom = true
 
         try {
             s.code = {

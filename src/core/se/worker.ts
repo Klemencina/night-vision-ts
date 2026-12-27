@@ -63,13 +63,21 @@ async function drain(): Promise<void> {
     }
 }
 
-function complete(e: WorkerMessage, type: string): void {
-    for (const id of e.ids || []) self.postMessage({ type, id, data: {} })
+function complete(e: WorkerMessage, type: string, data = {}): void {
+    for (const id of e.ids || []) self.postMessage({ type, id, data })
 }
 
 // Only a successful run followed by an uninterrupted sequence of ticks
 // can supply live environments. Errors and other commands break the chain.
 let editRevision: number | undefined
+
+// Custom code never runs unless its indicator is active. Check the incoming
+// scripts too, as an edit can be the first to use a replaced definition.
+function reusable(panes: any[] = []): boolean {
+    const { safeOverlays, iScripts } = (self as any).scriptLib
+    return !!safeOverlays && !se.ranCustom && panes.every(pane =>
+        (pane.scripts || []).every((s: any) => iScripts[s.type]?.builtIn))
+}
 
 async function handleMessage(e: WorkerMessage): Promise<void> {
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
@@ -93,7 +101,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            const editable = (self as any).scriptLib.builtinsOnly &&
+            const editable = reusable() &&
                 !Object.keys(se.mods).length && Object.keys(se.data).length === 1
             se.send('data-uploaded', { editable }, e.data.id)
             break
@@ -113,7 +121,8 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             const { panes, keep, history, outputs } = e.data.data
             const known = new Set(outputs)
             const rows = se.data.ohlcv?.data as number[][] | undefined
-            const ready = current && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
+            const ready = current && reusable(panes) &&
+                rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
                 keep.every((id: string) => se.map[id]?.env?.shared === se.shared) &&
                 (self as any).paneStruct.every((pane: any) =>
                     (pane.overlays || []).every((ov: any) => known.has(ov.uuid)))
@@ -129,7 +138,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             }
             const applied = ready && matchesRows(rows, history)
             if (applied) {
-                await se.edit_scripts(panes, keep)
+                await se.edit_scripts(panes, keep, !(self as any).scriptLib.builtinsOnly)
                 editRevision = e.data.revision
             }
             self.postMessage({ type: 'edit-scripts-done', id: e.data.id, data: { applied } })
@@ -139,7 +148,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             ;(self as any).paneStruct = e.data.data
             await se.exec_all()
             editRevision = e.data.revision
-            complete(e, 'exec-all-scripts-done')
+            complete(e, 'exec-all-scripts-done', { ranCustom: se.ranCustom })
             break
         case 'exec-sel':
             await se.exec_sel(e.data.data)

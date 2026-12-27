@@ -193,14 +193,15 @@ class SeClient {
         }))
     }
 
-    async execScripts(): Promise<void> {
+    async execScripts(): Promise<boolean | undefined> {
         const list = this.scriptList()
         if (this.ww) {
             // Direct execScripts() calls can add an indicator after local-only ticks.
             if (this.deferredUpload && list.some((pane: Pane) => pane.scripts?.length)) {
                 await this.uploadData()
             }
-            await this.ww.exec('exec-all-scripts', list)
+            const result = await this.ww.exec('exec-all-scripts', list)
+            return result?.ranCustom
         }
     }
 
@@ -273,7 +274,8 @@ class SeClient {
             // Never pair a pre-upload layout with a different execution order.
             keys = editable && keys ? scriptKeys(this.hub.panes()) : undefined
             if (keys && readLayout(keys) !== layout) keys = undefined
-            await this.execScripts()
+            // The worker refuses reuse after custom code, so skip the attempt.
+            if (await this.execScripts()) keys = undefined
         }
         // Every command advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.

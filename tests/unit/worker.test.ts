@@ -156,3 +156,50 @@ it('replies to every failed command and continues after indicator errors', async
         pause.mockRestore()
     }
 })
+
+it('refuses reuse for as long as the worker lives once a custom indicator has run', async () => {
+    const replies: any[] = []
+    const post = vi.spyOn(self, 'postMessage').mockImplementation((message: any) => { replies.push(message) })
+    Object.assign(se, {
+        data: {}, map: {}, queue: [], delta_queue: [], update_queue: [],
+        tf: 60000, running: false, _restart: false, mods: {}, sett: {}, ranCustom: false
+    })
+    let revision = 0
+    const send = async (type: string, data: any) => {
+        const id = `trust-${++revision}`
+        self.onmessage!({ data: { type, id, revision, data } } as MessageEvent)
+        await vi.waitFor(() => expect(replies.some(x => x.id === id)).toBe(true))
+        return replies.find(x => x.id === id).data
+    }
+    const library = (builtIn: boolean, safeOverlays = true) => send('upload-scripts', {
+        builtinsOnly: false, safeOverlays, prefabs: { Spline: {} },
+        iScripts: { EMA: { code: { update: 'Spline(close[0])' }, builtIn } }
+    })
+    const panes = (type?: string) => [{ uuid: 'pane', overlays: [], scripts: type ? [{ uuid: 'a', type, props: {} }] : [] }]
+    // Bypass the client, which would not send a request after custom code ran.
+    const reuse = async (type?: string) => {
+        const ohlcv = [[300000, 1, 1, 1, 1, 1]]
+        const { editable } = await send('upload-data', { meta: { tf: 60000, range: [] }, dss: { ohlcv } })
+        await send('exec-all-scripts', panes(type))
+        const { applied } = await send('edit-scripts', {
+            panes: panes('EMA'), keep: [], outputs: (self as any).paneStruct[0].overlays.map((ov: any) => ov.uuid),
+            history: { width: 6, values: new Float64Array(ohlcv[0]) }
+        })
+        return [editable, applied]
+    }
+    try {
+        await library(true)
+        expect(await reuse('EMA')).toEqual([true, true])
+        await library(true, false)
+        expect(await reuse('EMA')).toEqual([false, false])
+        // Registered only: the incoming edit would be its first run.
+        await library(false)
+        expect(await reuse()).toEqual([true, false])
+        expect(se.ranCustom).toBe(false)
+        await send('exec-all-scripts', panes('EMA'))
+        await library(true)
+        expect(await reuse('EMA')).toEqual([false, false])
+    } finally {
+        post.mockRestore()
+    }
+})

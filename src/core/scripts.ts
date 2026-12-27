@@ -29,6 +29,8 @@ interface IScript {
         post?: string
     }
     propsMeta?: { name: string; type: string; def: any }[]
+    /** The definition ships with the library, whatever its name */
+    builtIn?: boolean
 }
 
 class Scripts {
@@ -36,6 +38,10 @@ class Scripts {
     srcLib: string[]
     prefabs: { [key: string]: Prefab }
     iScripts: { [key: string]: IScript }
+    private shipped = 0
+    // Custom overlays only draw on the main thread, as long as their names
+    // cannot change how the worker compiles a shipped indicator.
+    private safeOverlays = true
 
     constructor(id: string) {
         this.ww = WebWork.instance(id, null)
@@ -48,12 +54,14 @@ class Scripts {
         this.srcLib = Object.values(Overlays).map(x => (x as any).default)
         this.srcLib.push(...Object.values(Tools).map(x => (x as any).default))
         this.srcLib.push(...Object.values(Indicators).map(x => (x as any).default))
+        this.shipped = this.srcLib.length
         this.srcLib.push(...srcs)
         this.parse()
 
         await this.ww.exec('upload-scripts', {
             // Custom sources can replace a built-in under the same name.
             builtinsOnly: srcs.length === 0,
+            safeOverlays: this.safeOverlays,
             prefabs: Object.keys(this.prefabs).reduce((a: any, k) => {
                 a[k] = {
                     name: this.prefabs[k].name,
@@ -69,9 +77,17 @@ class Scripts {
     parse(): void {
         this.prefabs = {}
         this.iScripts = {}
-        for (var s of this.srcLib) {
+        this.safeOverlays = true
+        const shipped = this.srcLib.slice(0, this.shipped)
+        for (const [i, s] of this.srcLib.entries()) {
+            const builtIn = i < this.shipped
             let parser = new Parser(s)
             for (var ov of parser.overlays) {
+                const name = ov.tagProps.name
+                // Indicators call overlays by name. Any mention in a shipped
+                // source counts, so an unrelated match only costs speed.
+                if (!builtIn && (!/^[A-Z]\w*$/.test(name) || name in this.prefabs ||
+                    shipped.some(src => src.includes(name)))) this.safeOverlays = false
                 this.prefabs[ov.tagProps.name] = {
                     name: ov.tagProps.name,
                     author: ov.tagProps.author,
@@ -92,7 +108,8 @@ class Scripts {
                         update: ind.update,
                         post: ind.post
                     },
-                    propsMeta: ind.propsMeta
+                    propsMeta: ind.propsMeta,
+                    builtIn
                 }
             }
         }
