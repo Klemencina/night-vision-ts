@@ -2956,3 +2956,81 @@ test('a script reorder during history upload cannot leave the wrong drawing orde
     assert.deepEqual(result.during, ['second', 'first', 'third'])
     assert.deepEqual(result.restored, ['first', 'second', 'third'])
 })
+
+test('restored indicator settings allow selective edits and invalidate only their own script', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const second = await chart.addIndicator(0, { type: 'RSI' })
+        const state = await chart.exportState()
+        state.panes[0].scripts[0].settings.indicatorProps = { length: 5 }
+        await chart.importState(JSON.parse(JSON.stringify(state)))
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push([type, data.keep])
+            return exec(type, data)
+        }
+        const first = chart.data.panes[0].scripts[0].uuid
+        const ticks = window.sampleRows(82)
+        await chart.updateCandle(ticks[80])
+        const pane = await chart.addPane()
+        await chart.removePane(pane)
+        await chart.updateIndicator(0, first, { settings: { indicatorProps: { length: 9 } } })
+        await chart.updateCandle(ticks[81])
+        const snapshot = () => structuredClone(chart.hub.allOverlays().filter(o => o.prod)
+            .map(o => [o.name, o.props, o.settings, o.data]))
+        const live = snapshot()
+        chart.ww.exec = exec
+        await chart.se.uploadAndExec()
+        const full = snapshot()
+        chart.destroy()
+        return { first, second, commands, live, full }
+    })
+    const both = [result.first, result.second]
+    assert.deepEqual(result.commands, [
+        ['update-data', undefined], ['edit-scripts', both], ['edit-scripts', both],
+        ['edit-scripts', [result.second]], ['update-data', undefined]
+    ])
+    assert.deepEqual(result.live, result.full)
+})
+
+test('restored indicatorProps allow verified data assignments and colour changes', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const state = await chart.exportState()
+        state.panes[0].scripts[0].settings.indicatorProps = { length: 5 }
+        await chart.importState(JSON.parse(JSON.stringify(state)))
+        const calls = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            calls.push([type, input.history?.values.length, input.keep?.length])
+            return exec(type, input)
+        }
+        const pane = chart.data.panes[0]
+        chart.data = { panes: [{
+            uuid: pane.uuid,
+            overlays: [{ type: 'Candles', main: true, data: window.sampleRows(81) }],
+            scripts: structuredClone(pane.scripts)
+        }] }
+        do {
+            await new Promise(resolve => setTimeout(resolve, 0))
+        } while (Object.keys(chart.ww.tasks).length)
+        const assigned = window.indicator().data.at(-1)[1]
+        chart.colors = { candleUp: '#00ff00' }
+        await chart.exportState()
+        const restored = window.indicator().data.at(-1)[1]
+        const expected = window.expectedSma()
+        chart.destroy()
+        return { calls, assigned, restored, expected }
+    })
+    const verify = ['update-data', 81 * 6, 1]
+    assert.deepEqual(result.calls, [verify, verify])
+    assert.equal(result.assigned, result.expected)
+    assert.equal(result.restored, result.expected)
+})
