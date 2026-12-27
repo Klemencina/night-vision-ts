@@ -1,7 +1,11 @@
 import { expect, it, vi } from 'vitest'
+
 import se from '../../src/core/se/script_engine'
+
 import Utils from '../../src/stuff/utils'
+
 import { SeClient } from '../../src/core/se/seClient'
+
 import '../../src/core/se/worker'
 
 it('delivers the finalized candle revision and new row through the worker client', async () => {
@@ -158,6 +162,9 @@ it('replies to every failed command and continues after indicator errors', async
 })
 
 it('refuses a failed batch edit so the client can run the original calculation', async () => {
+    // Other tests upload arbitrary libraries, so start a separate worker.
+    vi.resetModules()
+    await import('../../src/core/se/worker')
     const replies: any[] = []
     const post = vi.spyOn(self, 'postMessage').mockImplementation((message: any) => { replies.push(message) })
     Object.assign(se, {
@@ -185,7 +192,7 @@ it('refuses a failed batch edit so the client can run the original calculation',
         return send('exec-all-scripts', pane('Close'))
     }
     try {
-        await send('upload-scripts', { builtinsOnly: true, prefabs: { Spline: {} }, iScripts: {
+        await send('upload-scripts', { builtinsOnly: true, drawingOnly: true, prefabs: { Spline: {} }, iScripts: {
             Close: { code: { update: 'Spline(close[0])' } },
             Broken: { code: { update: 'throw new RangeError("Indicator failed")' } }
         } })
@@ -196,6 +203,48 @@ it('refuses a failed batch edit so the client can run the original calculation',
         await run()
         expect(outputs()[0].data).toEqual([[300000, 1], [360000, 2]])
         expect(await edit(false)).toMatchObject({ type: 'command-error', error: { message: 'Indicator failed' } })
+    } finally {
+        post.mockRestore()
+    }
+})
+
+it('refuses reuse for as long as the worker lives once it received a custom indicator', async () => {
+    // Other tests upload arbitrary libraries, so start a separate worker.
+    vi.resetModules()
+    await import('../../src/core/se/worker')
+    const replies: any[] = []
+    const post = vi.spyOn(self, 'postMessage').mockImplementation((message: any) => { replies.push(message) })
+    let revision = 0
+    const send = async (type: string, data: any) => {
+        const id = `trust-${++revision}`
+        self.onmessage!({ data: { type, id, revision, data } } as MessageEvent)
+        await vi.waitFor(() => expect(replies.some(x => x.id === id)).toBe(true))
+        return replies.find(x => x.id === id).data
+    }
+    const library = (drawingOnly: boolean) => send('upload-scripts', {
+        builtinsOnly: false, drawingOnly, prefabs: { Spline: {} },
+        iScripts: { EMA: { code: { update: 'Spline(close[0])' } } }
+    })
+    const panes = () => [{ uuid: 'pane', overlays: [], scripts: [{ uuid: 'a', type: 'EMA', props: {} }] }]
+    // Bypass the client, which would not send these requests.
+    const reuse = async () => {
+        const ohlcv = [[300000, 1, 1, 1, 1, 1]]
+        const history = () => ({ width: 6, values: new Float64Array(ohlcv[0]) })
+        const outputs = () => (self as any).paneStruct[0].overlays.map((ov: any) => ov.uuid)
+        const { editable } = await send('upload-data', { meta: { tf: 60000, range: [] }, dss: { ohlcv } })
+        await send('exec-all-scripts', panes())
+        const edit = await send('edit-scripts', { panes: panes(), keep: [], outputs: outputs(), history: history() })
+        if (!edit.applied) await send('exec-all-scripts', panes())
+        const refresh = await send('update-data', { keep: ['a'], outputs: outputs(), history: history() })
+        return [editable, edit.applied, !!refresh?.applied]
+    }
+    try {
+        await library(true)
+        expect(await reuse()).toEqual([true, true, true])
+        await library(false)
+        expect(await reuse()).toEqual([false, false, false])
+        await library(true)
+        expect(await reuse()).toEqual([false, false, false])
     } finally {
         post.mockRestore()
     }

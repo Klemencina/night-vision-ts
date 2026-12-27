@@ -72,8 +72,12 @@ function complete(e: WorkerMessage, type: string): void {
 // can supply live environments. Errors and other commands break the chain.
 let editRevision: number | undefined
 
+// Custom indicators can change anything in this worker. Once a library may
+// have run one, never reuse results again, even after it is replaced.
+let reusable = true
+
 // Custom overlays can write to generated rows, even while they are being
-// removed. Edits would keep those rows, so this stays set for good.
+// removed, so later edits always return fresh ones.
 let customLoaded = false
 
 async function handleMessage(e: WorkerMessage): Promise<void> {
@@ -86,6 +90,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             setBuiltIns(e.data.data.builtIns, e.data.data.iScripts)
             if (!e.data.data.builtinsOnly) customLoaded = true
             ;(self as any).scriptLib = e.data.data
+            reusable &&= !!e.data.data.drawingOnly
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break
         case 'send-meta-info':
@@ -102,7 +107,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            const editable = !customLoaded &&
+            const editable = reusable && !!(self as any).scriptLib.drawingOnly &&
                 !Object.keys(se.mods).length && Object.keys(se.data).length === 1
             se.send('data-uploaded', { editable }, e.data.id)
             break
@@ -122,7 +127,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             const { panes, keep, history, fresh, outputs } = e.data.data
             const known = new Set(outputs)
             const rows = se.data.ohlcv?.data as number[][] | undefined
-            const ready = current && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
+            const ready = current && reusable && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
                 keep.every((id: string) => se.map[id]?.env?.shared === se.shared) &&
                 (self as any).paneStruct.every((pane: any) =>
                     (pane.overlays || []).every((ov: any) => known.has(ov.uuid)))
@@ -140,7 +145,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             if (applied) {
                 se.recalc_size()
                 try {
-                    await se.edit_scripts(panes, keep, fresh)
+                    await se.edit_scripts(panes, keep, fresh || customLoaded)
                     editRevision = e.data.revision
                 } catch (error) {
                     if (!fresh) throw error
