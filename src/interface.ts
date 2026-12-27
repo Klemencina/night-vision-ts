@@ -113,6 +113,13 @@ class NightVision {
     public scriptHub!: ScriptsType
     public root: HTMLElement | null
     public comp: ReturnType<typeof mount> | null = null
+    private _beforeCollapse: { width: number, space: number } | null = null
+    private _shrink: {
+        width: number
+        range: [number, number]
+        expected: [number, number]
+        collapsed: boolean
+    } | null = null
     private _pendingRemountRange: [number, number] | null = null
 
     constructor(target: string | HTMLElement, props: NightVisionProps = {}) {
@@ -373,7 +380,7 @@ class NightVision {
     _syncSizeFromRoot(): void {
         if (!this.root || typeof this.root.getBoundingClientRect !== 'function') return
         const rect = this.root.getBoundingClientRect()
-        if (Number.isFinite(rect.width) && rect.width > 0) {
+        if (Number.isFinite(rect.width) && rect.width >= 0) {
             this._props.width = rect.width
         }
         if (Number.isFinite(rect.height) && rect.height > 0) {
@@ -390,20 +397,39 @@ class NightVision {
         if (!range) return null
 
         const layout = this.layout as any
-        const prevWidth = this._props.width ?? layout?.botbar?.width
+        const previous = this._beforeCollapse
+        const prevWidth = previous?.width ?? this._props.width ?? layout?.botbar?.width
         if (!prevWidth || !Number.isFinite(prevWidth) || prevWidth <= 0) return range
 
+        const prevSpace = previous?.space ?? layout?.main?.spacex ?? prevWidth
+        if (!Number.isFinite(prevSpace) || prevSpace <= 0) return range
+
+        // A narrow plot rounds away timestamp precision. Remember where a
+        // collapse animation started, but discard it on any other range edit.
+        const shrink = this._shrink
+        if (shrink && (range[0] !== shrink.expected[0] || range[1] !== shrink.expected[1])) {
+            this._shrink = null
+        }
+        // Once the sidebars fill the plot, keep its last usable dimensions.
+        // Data updates can still change the range while the chart is hidden.
+        const nextSpace = prevSpace + (nextWidth - prevWidth)
+        if (nextSpace < 1) {
+            if (this._shrink) this._shrink.collapsed = true
+            this._beforeCollapse = { width: prevWidth, space: prevSpace }
+            return range
+        }
+        this._beforeCollapse = null
+        if (this._shrink?.collapsed && nextWidth >= this._shrink.width) {
+            const start = this._shrink
+            this._shrink = null
+            if (nextWidth === start.width) return start.range
+        }
+        if (previous && nextWidth === prevWidth) return range
+
         const span = range[1] - range[0]
-        if (!Number.isFinite(span) || span <= 0) return range
+        if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(nextSpace)) return range
 
-        const prevSpace = layout?.main?.spacex
-        const nextSpace =
-            prevSpace && Number.isFinite(prevSpace) && prevSpace > 0
-                ? Math.max(1, prevSpace + (nextWidth - prevWidth))
-                : nextWidth
-        if (!Number.isFinite(nextSpace) || nextSpace <= 0) return range
-
-        const nextSpan = span * (nextSpace / (prevSpace || prevWidth))
+        const nextSpan = span * (nextSpace / prevSpace)
         const nextRange: [number, number] = [range[1] - nextSpan, range[1]]
         const main = this.hub.mainOv?.data
         const first = main?.[0]
@@ -411,6 +437,12 @@ class NightVision {
             const firstTi = this.hub.indexBased ? 0 : first[0]
             const interval = this.scan.interval || 1
             nextRange[0] = Math.max(nextRange[0], firstTi - interval * 0.5)
+        }
+        if (!this._shrink && nextWidth < prevWidth) {
+            this._shrink = { width: prevWidth, range, expected: nextRange, collapsed: false }
+        } else if (this._shrink) {
+            if (nextWidth > prevWidth && !this._shrink.collapsed) this._shrink = null
+            else this._shrink.expected = nextRange
         }
         return nextRange
     }

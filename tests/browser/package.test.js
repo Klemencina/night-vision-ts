@@ -1699,6 +1699,97 @@ for (const format of ['esm', 'umd']) {
     }
 }
 
+for (const indexBased of [false, true]) {
+    const mode = indexBased ? 'index' : 'time'
+    test(`keeps zoom through hidden and collapsed sizes in ${mode} mode`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(mode => window.createChart(mode), indexBased)
+        await waitForChart(page)
+        const result = await page.evaluate(async () => {
+            const { chart, sampleRows } = window
+            await chart.addPane({ overlays: [{ type: 'Spline', data: sampleRows() }] })
+            const root = chart.root
+            const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+            async function settle() {
+                // Allow ResizeObserver, the scheduled measurement and the deferred redraw.
+                for (let i = 0; i < 4; i++) await frame()
+            }
+            const pixels = () => [...root.querySelectorAll('.nvjs-canvas-rendrer canvas')]
+                .map(canvas => canvas.toDataURL())
+            await settle()
+            const [left, right] = chart.range
+            chart.range = [left + (right - left) * 0.05, right]
+            await settle()
+            const range = [...chart.range]
+            const before = pixels()
+            for (let i = 0; i < 5; i++) {
+                root.style.display = 'none'
+                await settle()
+                root.style.display = ''
+                await settle()
+            }
+            const restored = [...chart.range]
+            const after = pixels()
+            const samePixels = before.length === after.length &&
+                before.every((value, i) => value === after[i])
+            root.style.height = '0px'
+            await settle()
+            const flat = [...chart.range]
+            root.style.height = ''
+            for (const width of [480, 120, 61, 60, 30, 1, 0, 10, 60, 61, 120, 480, 900]) {
+                root.style.width = width + 'px'
+                await settle()
+            }
+            const expanded = [...chart.range]
+            const space = chart.layout.main.spacex
+            chart.resize(0, 500)
+            await settle()
+            await chart.setSeries(sampleRows(85))
+            await chart.updateCandle(sampleRows(86).at(-1))
+            await settle()
+            const hidden = [...chart.range]
+            chart.width = 700
+            await settle()
+            const resized = [...chart.range]
+            chart.width = 0
+            await settle()
+            chart.resize(700, 500)
+            await settle()
+            return {
+                range, restored, samePixels, flat, expanded, space, hidden, resized,
+                final: [...chart.range], rows: chart.hub.mainOv.data.length
+            }
+        })
+        assert.deepEqual(result.restored, result.range)
+        assert.ok(result.samePixels)
+        assert.deepEqual(result.flat, result.range)
+        assert.deepEqual(result.expanded, result.range)
+        assert.equal(result.rows, 86)
+        const [left, right] = result.hidden
+        assert.ok(right > left)
+        assert.notDeepEqual(result.hidden, result.range)
+        const scale = (result.space - 200) / result.space
+        assert.deepEqual(result.resized, [right - (right - left) * scale, right])
+        assert.deepEqual(result.final, result.resized)
+    })
+}
+
+test('uses the initial range when first shown after mounting hidden', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => {
+        document.getElementById('chart').style.display = 'none'
+        window.createChart()
+    })
+    await page.waitForFunction(() => window.chart.width === 0 && window.indicator()?.data.length)
+    const range = await page.evaluate(() => {
+        const initial = [...window.chart.range]
+        window.chart.root.style.display = ''
+        return initial
+    })
+    await page.waitForFunction(() => window.chart.width === 900 && window.hasCandlePixels())
+    assert.deepEqual(await page.evaluate(() => [...window.chart.range]), range)
+})
+
 async function openChartPage(t, deviceScaleFactor = 1) {
     const page = await browser.newPage({ deviceScaleFactor })
     const errors = []
