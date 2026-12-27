@@ -75,11 +75,16 @@ let editRevision: number | undefined
 // have run one, never reuse results again, even after it is replaced.
 let reusable = true
 
+// Custom overlays can write to generated rows, even while they are being
+// removed, so later edits always return fresh ones.
+let customLoaded = false
+
 async function handleMessage(e: WorkerMessage): Promise<void> {
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
     editRevision = undefined
     switch (e.data.type) {
         case 'upload-scripts':
+            if (!e.data.data.builtinsOnly) customLoaded = true
             ;(self as any).scriptLib = e.data.data
             reusable &&= !!e.data.data.drawingOnly
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
@@ -135,7 +140,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             const applied = ready && matchesRows(rows, history)
             if (applied) {
                 se.recalc_size()
-                await se.edit_scripts(panes, keep, !(self as any).scriptLib.builtinsOnly)
+                await se.edit_scripts(panes, keep, customLoaded)
                 editRevision = e.data.revision
             }
             self.postMessage({ type: 'edit-scripts-done', id: e.data.id, data: { applied } })
