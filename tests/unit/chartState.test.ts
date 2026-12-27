@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { captureChartState, copyChartState, restoreChartData } from '../../src/core/chartState'
 import type { Data } from '../../src/core/dataHub'
 
@@ -74,6 +74,112 @@ describe('chart state format', () => {
         cyclic.self = cyclic
         state.panes[0].overlays[0].props = cyclic
         expect(() => copyChartState(state)).toThrow('cycle')
+    })
+
+    it('skips structuredClone only for detached candle data', () => {
+        const { snapshot } = fixture()
+        const clone = vi.spyOn(globalThis, 'structuredClone')
+        try {
+            restoreChartData(copyChartState(snapshot(true)), {})
+            for (const [value] of clone.mock.calls) {
+                expect((value as { data?: unknown[] }).data?.length ?? 0).toBe(0)
+                expect(Array.isArray(value)).toBe(false)
+            }
+        } finally { clone.mockRestore() }
+    })
+
+    it('detaches nested values, preserves holes as null and allows repeated references', () => {
+        const { data, snapshot, rows } = fixture()
+        const label = { text: 'buy', prices: [1, 2] }
+        const trade = [1, 'buy', undefined, label, label]
+        delete trade[1]
+        data.panes![0].overlays!.push({ uuid: 'trades', type: 'Trades', data: [trade], dataExt: { label } })
+        const saved = snapshot(true)
+        const [candles, trades] = saved.panes[0].overlays
+        expect(trades.data![0]).toEqual([1, null, null, label, label])
+        expect(trades.data![0][3]).not.toBe(trades.data![0][4])
+        const restored = restoreChartData(copyChartState(saved), {}).panes![0].overlays!
+        label.prices[0] = 9
+        expect(trades.dataExt.label).toEqual({ text: 'buy', prices: [1, 2] })
+        const savedLabel = trades.data![0][3] as typeof label
+        savedLabel.prices[0] = 8
+        Object.assign(candles.data![0], { 1: 2 })
+        expect(rows[0][1]).toBe(1)
+        expect(restored[0].data![0][1]).toBe(1)
+        expect(restored[1].data![0][3].prices[0]).toBe(1)
+    })
+
+    it('reports JSON errors before timestamp errors and timestamp errors before candle errors', () => {
+        const state = fixture().snapshot()
+        const overlay = state.panes[0].overlays[0]
+        const row: [number, ...unknown[]] = [1, 1, 2, 0, 1, Infinity]
+        overlay.data = [[1], row]
+        const copy = () => copyChartState(state)
+        expect(copy).toThrow('state.panes[0].overlays[0].data[1][5] must contain JSON values')
+        row[5] = row
+        expect(copy).toThrow('state.panes[0].overlays[0].data[1][5] contains a cycle')
+        row[5] = new Date()
+        expect(copy).toThrow('must be a plain object')
+        delete row[5]
+        expect(copy).toThrow('Overlay timestamps must be strictly increasing')
+        overlay.data = [row]
+        expect(copy).toThrow('Candle values must be finite numbers')
+        row.push(1)
+        expect(copy).toThrow('A candle must contain')
+        overlay.type = 'PriceLabels'
+        expect(copy().panes[0].overlays[0].data).toEqual([[1, 1, 2, 0, 1, null, 1]])
+    })
+
+    it('reads mixed rows once and follows changes to their length and iterator', () => {
+        const state = fixture().snapshot()
+        const overlay = state.panes[0].overlays[0]
+        overlay.type = 'Trades'
+        const shorter: [number, ...unknown[]] = [1, 'buy', 2, 3, 4, 5]
+        const read = vi.fn(() => {
+            shorter.length = 1
+            return 'sell'
+        })
+        Object.defineProperty(shorter, 1, { get: read })
+        const longer: [number, ...unknown[]] = [2, 'buy', 2, 3, 4]
+        Object.defineProperty(longer, 1, { get() { longer.push(5); return 'buy' } })
+        const custom = Object.assign([3, 0, 0, 0, 0] as [number, ...unknown[]], {
+            *[Symbol.iterator]() { yield 3; yield 'custom' }
+        })
+        overlay.data = [shorter, longer, custom, [4, undefined], [5], [6, 0]]
+        expect(copyChartState(state).panes[0].overlays[0].data).toEqual([
+            [1, 'sell'], [2, 'buy', 2, 3, 4, 5], [3, 'custom'], [4, null], [5], [6, 0]
+        ])
+        expect(read).toHaveBeenCalledOnce()
+    })
+
+    it.each(['series', 'row'])('preserves clone errors for a retained proxy %s', target => {
+        const { snapshot, data, rows } = fixture()
+        if (target === 'series') data.panes![0].overlays![0].data = new Proxy(rows, {})
+        else rows[0] = new Proxy(rows[0], {})
+        const saved = snapshot(true)
+        expect(saved.panes[0].overlays[0].data).toEqual(rows)
+        expect(() => restoreChartData(snapshot(), data)).toThrow(expect.objectContaining({ name: 'DataCloneError' }))
+    })
+
+    it('reads a custom iterator getter once and handles array-like rows', () => {
+        const { snapshot, rows } = fixture()
+        const get = vi.fn(() => function* () { yield* [60000, 1, 2, 0, 1] })
+        Object.defineProperty(rows[0], Symbol.iterator, { get })
+        Object.defineProperty(rows[1], Symbol.iterator, { value: null })
+        expect(snapshot(true).panes[0].overlays[0].data).toEqual([
+            [60000, 1, 2, 0, 1], [120000, 1, 3, 0, 2, 7]
+        ])
+        expect(get).toHaveBeenCalledOnce()
+    })
+
+    it('validates retained and shared rows against the receiving overlay', () => {
+        const { snapshot, data, rows } = fixture()
+        const state = snapshot()
+        Object.assign(rows[0], { extra: () => 1 })
+        expect(() => restoreChartData(state, data)).toThrow()
+        state.panes[0].overlays.push({ type: 'Trades', uuid: 'other', dataExt: {}, data: [[1, 'buy']] })
+        state.panes[0].overlays[0].dataSource = 'other'
+        expect(() => restoreChartData(copyChartState(state), data)).toThrow('A candle must contain')
     })
 
     it.each([false, true])('preserves candle/volume sharing through JSON with includeData=%s', includeData => {
