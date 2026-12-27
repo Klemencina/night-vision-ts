@@ -196,7 +196,8 @@ describe('selective indicator edits', () => {
                 return {}
             })
         }
-        const client = new SeClient('edits', { ww, update: vi.fn() })
+        const scriptHub = { iScripts: { SMA: { builtIn: true, propsMeta: [{ name: 'length', type: 'integer', def: 10 }] } } }
+        const client = new SeClient('edits', { ww, scriptHub, update: vi.fn() })
         client.setRefs({ mainOv: main, panes: () => panes, allOverlays: () => [] }, { tf: 60 })
         return { client, ww, panes, main, scripts }
     }
@@ -240,6 +241,19 @@ describe('selective indicator edits', () => {
         ]) {
             scripts[0].settings = settings
             await client.uploadAndExec()
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        }
+    })
+
+    it('requires a fresh run both entering and leaving an unsafe lookback', async () => {
+        const { client, ww, scripts } = setup()
+        await client.uploadAndExec()
+        for (const length of ['9', '12.5', 1.5, 0, -1, null, false, true, 4, Number.MAX_SAFE_INTEGER]) {
+            Object.assign(scripts[0].props, { length })
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+            scripts[0].props.length = 2
             await client.uploadAndExec(true)
             expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
         }

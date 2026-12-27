@@ -63,8 +63,8 @@ async function drain(): Promise<void> {
     }
 }
 
-function complete(e: WorkerMessage, type: string, data = {}): void {
-    for (const id of e.ids || []) self.postMessage({ type, id, data })
+function complete(e: WorkerMessage, type: string): void {
+    for (const id of e.ids || []) self.postMessage({ type, id, data: {} })
 }
 
 // Only a successful run followed by an uninterrupted sequence of ticks
@@ -138,6 +138,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             }
             const applied = ready && matchesRows(rows, history)
             if (applied) {
+                se.recalc_size()
                 await se.edit_scripts(panes, keep, !(self as any).scriptLib.builtinsOnly)
                 editRevision = e.data.revision
             }
@@ -148,7 +149,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             ;(self as any).paneStruct = e.data.data
             await se.exec_all()
             editRevision = e.data.revision
-            complete(e, 'exec-all-scripts-done', { ranCustom: se.ranCustom })
+            complete(e, 'exec-all-scripts-done')
             break
         case 'exec-sel':
             await se.exec_sel(e.data.data)

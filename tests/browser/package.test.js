@@ -3206,7 +3206,7 @@ test('a replaced built-in that first runs in an edit is never mistaken for the s
         return { calls, doubled, same, separate }
     })
     assert.deepEqual(result.calls, [
-        'edit-scripts', `edit-scripts,${fullRun}`,
+        'edit-scripts', fullRun,
         fullRun, fullRun, fullRun, fullRun, fullRun, fullRun
     ])
     assert.equal(result.doubled, true)
@@ -3262,9 +3262,13 @@ test('replacing the script list or the worker starts from a full run', async t =
         const restarted = [await run(() => { chart.scripts = [overlay] }), await run(edit(31))]
         same.push(await window.matchesFresh(chart, [overlay], true))
 
+        // Destroy the chart after the request is sent and before any reply.
+        const exec = chart.ww.exec
+        chart.ww.exec = (type, input) => {
+            queueMicrotask(() => chart.destroy())
+            return exec(type, input)
+        }
         const abandoned = edit(32)().catch(error => error.name)
-        await new Promise(resolve => setTimeout(resolve))
-        chart.destroy()
         return { calls, same, restarted, abandoned: await abandoned }
     })
     const reload = `upload-scripts,${fullRun}`
@@ -3272,4 +3276,134 @@ test('replacing the script list or the worker starts from a full run', async t =
     assert.ok(result.same.every(Boolean), JSON.stringify(result.same))
     assert.deepEqual(result.restarted, [reload, 'edit-scripts'])
     assert.equal(result.abandoned, 'AbortError')
+})
+
+test('indicator edits preserve lookback errors and refresh the worker dataset size', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 100) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }, { type: 'ATR' }]
+            }] }
+        })
+        await chart.exportState()
+        const exec = chart.ww.exec.bind(chart.ww)
+        const commands = []
+        chart.ww.exec = (type, data) => {
+            if (type !== 'update-data') commands.push(type)
+            return exec(type, data)
+        }
+        for (const row of rows.slice(100)) await chart.updateCandle(row)
+        const edit = length => chart.updateIndicator(0, 0, { props: { length } })
+        await edit(50)
+        const size = chart.se.state.data_size
+        const failure = await edit(12.5).catch(error => error.name)
+        await edit('9')
+        await edit('100')
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        await edit(10)
+        await edit(12)
+        chart.destroy()
+        return { commands, size, failure, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.failure, 'RangeError')
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'edit-scripts', ...Array(4).fill(['upload-data', 'exec-all-scripts']).flat(), 'edit-scripts'
+    ])
+})
+
+test('fractional multipliers stay selective while untyped Stoch periods require integers', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const bb = await chart.addIndicator(0, { type: 'BB' })
+        const stoch = await chart.addIndicator(0, { type: 'Stoch' })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        await chart.updateIndicator(0, bb, { props: { stddev: 1.75 } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: '9' } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: 9 } })
+        await chart.updateIndicator(0, bb, { props: { stddev: 2.5 } })
+        chart.destroy()
+        return commands
+    })
+    assert.deepEqual(result, [
+        'edit-scripts', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts', 'edit-scripts'
+    ])
+})
+
+test('a tail refresh publishes dataset size before resolving and respects shorter histories', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 120) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }]
+            }] }
+        })
+        await chart.updateIndicator(0, 0, { props: { length: 100 } })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, input) => {
+            commands.push(type)
+            return exec(type, input)
+        }
+        await chart.setSeries(rows)
+        const size = chart.se.state.data_size
+        await chart.setSeries(rows.slice(0, 40))
+        await chart.setSeries(rows.slice(0, 130))
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        chart.destroy()
+        return { commands, size, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'update-data', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts'
+    ])
+})
+
+test('repeated edits with registered custom scripts keep the shipped lookback checks', async t => {
+    const page = await openCustomPage(t)
+    const results = await page.evaluate(async () => {
+        // The replacement declares no length, so its props cannot vouch for one.
+        const momentum = { code: window.customScripts.ema.code.replace('name=EMA', 'name=MOM')
+            .replace('[UPDATE]', "prop('other', { type: 'color', def: 'red' })\n[UPDATE]") }
+        const results = []
+        for (const [name, script] of Object.entries({ ...window.customScripts, momentum })) {
+            const marker = name === 'overlay'
+            const data = window.customData(window.sampleRows(360), ['MOM', 'ATR', 'SMA'], marker)
+            const { chart, run } = await window.openCustom([script], data)
+            const calls = []
+            const wrong = []
+            for (const length of [50, 12, '9', '100', 10, 12, 12.5, 11, 14]) {
+                const edit = () => chart.updateIndicator(0, 's0', { props: { length } }).catch(() => {})
+                calls.push(await run(edit))
+                if (length !== 12.5 && !await window.matchesFresh(chart, [script], marker)) wrong.push(length)
+            }
+            results.push({ name, calls, wrong })
+            chart.destroy()
+        }
+        return results
+    })
+    const edit = 'edit-scripts'
+    const checked = [edit, edit, fullRun, fullRun, fullRun, edit, fullRun, fullRun, edit]
+    assert.deepEqual(results, ['overlay', 'unused', 'ema', 'momentum'].map(name => ({
+        name, calls: name === 'momentum' ? Array(9).fill(fullRun) : checked, wrong: []
+    })))
 })
