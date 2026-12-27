@@ -3166,7 +3166,8 @@ test('empty script assignments verify history and respect queued library replace
         ` }]
         async function pixels() {
             await new Promise(requestAnimationFrame)
-            await new Promise(requestAnimationFrame)
+            chart.update('layout', { immediate: true, layout: false })
+            if (!window.hasCandlePixels()) throw new Error('Missing candle pixels')
             return window.chartPixels()
         }
         await replace([])
@@ -3201,4 +3202,43 @@ test('empty script assignments verify history and respect queued library replace
     assert.deepEqual(result.reset, ['upload-scripts', 'upload-scripts', ...full])
     assert.equal(result.restored, result.expected)
     assert.equal(result.stopped, 'AbortError')
+})
+
+test('a remounted chart uploads its own library and reuses it after live ticks', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const previous = window.chart
+        previous.destroy()
+        const calls = []
+        const post = Worker.prototype.postMessage
+        Worker.prototype.postMessage = function (msg, ...args) {
+            calls.push(msg.data?.history ? 'verify' : msg.type)
+            return post.call(this, msg, ...args)
+        }
+        try {
+            window.createChart()
+            const chart = window.chart
+            await Promise.resolve()
+            await chart.comp.getChart().whenReady()
+            const mount = calls.splice(0)
+            const last = chart.hub.mainOv.data.at(-1)
+            await chart.updateCandle([last[0], 180, 190, 175, 185, 1000])
+            await chart.updateCandle([last[0] + 60000, 185, 192, 180, 190, 1100])
+            let refresh
+            const load = chart.hub.loadScripts.bind(chart.hub)
+            chart.hub.loadScripts = (...args) => (refresh = load(...args))
+            chart.scripts = []
+            await chart._scriptsReady
+            await refresh
+            return { mount, calls, actual: window.indicator().data.at(-1)[1], expected: window.expectedSma() }
+        } finally {
+            Worker.prototype.postMessage = post
+            window.chart.destroy()
+        }
+    })
+    assert.deepEqual(result.mount, ['upload-scripts', 'upload-data', 'exec-all-scripts'])
+    assert.deepEqual(result.calls, ['update-data', 'update-data', 'scripts-ready', 'verify'])
+    assert.equal(result.actual, result.expected)
 })

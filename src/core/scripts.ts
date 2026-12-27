@@ -54,7 +54,7 @@ class Scripts {
 
         // Rebuild local prefabs even when the worker already has the library.
         const bundled = srcs.length === 0
-        if (bundled && this.bundledRevision && this.bundledRevision === this.ww.libraryRevision) {
+        if (bundled && this.bundledRevision === this.ww.libraryRevision) {
             await this.ww.exec('scripts-ready', {})
             return
         }

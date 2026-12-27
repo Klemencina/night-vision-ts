@@ -116,9 +116,11 @@ describe('bundled script library', () => {
         const first = hub.init()
         const second = hub.init([])
         expect(commands()).toEqual(['upload-scripts', 'upload-scripts'])
-        reply(0)
+        // A delayed first acknowledgement must leave the newer one intact.
         reply(1)
-        await Promise.all([first, second])
+        await second
+        reply(0)
+        await first
 
         const original = hub.iScripts.SMA.code.init
         hub.iScripts.SMA.code.init = 'changed'
