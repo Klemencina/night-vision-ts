@@ -24,7 +24,7 @@ function candles(n: number, change: (row: Row, i: number) => any = x => x): Row[
     })
 }
 
-async function createEngine(columns: boolean) {
+async function createEngine(columns: boolean, change?: (lib: any) => void) {
     vi.resetModules()
     const { Scripts } = await import('../../src/core/scripts')
     const { default: se } = await import('../../src/core/se/script_engine')
@@ -34,8 +34,9 @@ async function createEngine(columns: boolean) {
     const upload = vi.fn()
     await Object.assign(Object.create(Scripts.prototype), { ww: { exec: upload } }).init()
     const lib = upload.mock.calls[0][1]
+    change?.(lib)
     // Without the list all indicators are custom, and the original loop is used
-    setBuiltIns(columns ? lib.builtIns : [])
+    setBuiltIns(columns ? lib.builtIns : [], lib.iScripts)
     let panes: any[] = []
     const enter = () => Object.assign(self, { scriptLib: lib, paneStruct: panes })
     const attempt = async (f: () => any) => {
@@ -74,14 +75,14 @@ type Engine = Awaited<ReturnType<typeof createEngine>>
 let fast: Engine, original: Engine
 let types: string[]
 let kernels: typeof import('../../src/core/se/columnKernels')
-let sourceHash: typeof import('../../src/core/se/columns').sourceHash
+let sourceHash: typeof import('../../src/core/se/shippedScripts').sourceHash
 
 beforeAll(async () => {
     original = await createEngine(false)
     fast = await createEngine(true)
     types = fast.lib.builtIns
     kernels = await import('../../src/core/se/columnKernels')
-    sourceHash = (await import('../../src/core/se/columns')).sourceHash
+    sourceHash = (await import('../../src/core/se/shippedScripts')).sourceHash
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -361,26 +362,35 @@ describe('columns leave the run as it was', { timeout: 60000 }, () => {
 
 describe('kernels are used only for the code they repeat', { timeout: 60000 }, () => {
     it.each<[string, string, (code: any) => void]>([
-        ['[UPDATE]', 'SMA', code => (code.update = 'close[0] += 10\n' + code.update)],
-        ['[INDICATOR]', 'SMA', code => (code.init += "\nprop('extra', { def: (this.std = 1) })")],
-        ['[INDICATOR] specs', 'Ichimoku', code =>
-            (code.init = code.init.replace('name: name,', 'name: (close[0] += 1, name),'))],
-        ['[POST]', 'SMA', code => (code.post = 'this.done = true')]
-    ])('not for the whole chart after a change in %s', async (_name, type, change) => {
-        const used = watch()
-        const code = { ...fast.lib.iScripts[type].code }
-        for (const x of [original, fast]) {
-            change(x.lib.iScripts[type].code)
-            expect(x.lib.iScripts[type].code).not.toEqual(code)
+        ['a change in [UPDATE]', 'SMA', code => (code.update = 'close[0] += 10\n' + code.update)],
+        ['a change in [INDICATOR]', 'SMA', code =>
+            (code.init += "\nprop('extra', { def: (this.std = 1) })")],
+        ['a changed function that the others share', 'SMA', code =>
+            (code.post = 'Object.getPrototypeOf(self.std).nz = (x, v) => x + 1')],
+        ['a new indicator', 'New', code => (code.update = 'close[0] += 10')]
+    ])('not in this worker any more after %s', async (_name, type, change) => {
+        const before = [original, fast]
+        const register = (lib: any) => {
+            if (!lib.iScripts[type]) lib.builtIns.push(type)
+            lib.iScripts[type] ??= { code: { init: '' } }
+            const { code } = lib.iScripts[type]
+            const hash = sourceHash(code)
+            change(code)
+            expect(sourceHash(code)).not.toBe(hash)
         }
         try {
-            await check([[type], ['EMA']], candles(400))
+            original = await createEngine(false, register)
+            fast = await createEngine(true, register)
+            const used = watch()
+            const rows = candles(400)
+            await both(x => x.run([[type], ['EMA']], rows))
+            // Its changes can last longer than the run
+            await both(x => x.edit({ EMA1: { length: 12 } }))
+            await check([['EMA'], ['RSI']], rows)
             expect(used.size).toBe(0)
         } finally {
-            for (const x of [original, fast]) Object.assign(x.lib.iScripts[type].code, code)
+            [original, fast] = before
         }
-        await check([['SMA'], ['EMA']], candles(400))
-        expect([...used].sort()).toEqual(['EMA', 'SMA'])
     })
 
     it('covers the expected indicators', () => {
@@ -398,8 +408,8 @@ describe('kernels are used only for the code they repeat', { timeout: 60000 }, (
         for (const type of types) {
             const hash = sourceHash(fast.lib.iScripts[type].code)
             expect(kernels.SOURCES[type], `${type}.navy was changed, so every chart with it lost its fast ` +
-                `calculation. Make the same change in columnKernels.ts, run the tests of this file & then ` +
-                `set SOURCES.${type} to '${hash}'`).toBe(hash)
+                `calculation. Make the same change in columnKernels.ts, set SOURCES.${type} to '${hash}' ` +
+                `& then run the tests of this file, which compare both only with a known hash`).toBe(hash)
         }
     })
 

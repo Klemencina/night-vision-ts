@@ -7,7 +7,7 @@ import type { Columns, Output } from './columns'
 /**
  * Hashes of all shipped indicators, see sourceHash(). They were checked to only read
  * prices & write to their own series and overlays, and to be equal to their kernels.
- * With any other text of one of them, the whole chart uses the regular engine
+ * One with any other text turns columns off like a custom indicator
  */
 export const SOURCES: Record<string, string> = {
     ALMA: '611-f24e8111',
