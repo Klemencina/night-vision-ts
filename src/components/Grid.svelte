@@ -96,6 +96,7 @@
 
         layers = makeLayers()
         renderers = mergeByCtx()
+        input?.layersReplaced()
 
         // Attach input to the last renderer
         let last = renderers[renderers.length - 1]
@@ -216,7 +217,7 @@
 
     function update($layout = layout, cursorOnly = false) {
         if (disposed) return
-        if (input) input.layout = $layout
+        input?.setLayout($layout)
         for (var l of layers) {
             // Update environment variables
             l.env.update(l.ovSrc, $layout, props)

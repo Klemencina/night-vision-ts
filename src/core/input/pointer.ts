@@ -68,7 +68,6 @@ interface Drug {
     B: number
     t0: number
     dx?: number // Distance applied so far, px
-    width?: number // Grid width it was applied with
     recentMoves: { t: number; x: number }[]
 }
 
@@ -115,6 +114,7 @@ export default class Input {
     touchRafId: number | null
     pendingPan?: { x: number; y: number }
     pendingPinchScale?: number
+    private resizing: 'refresh' | 'last' | null = null
     private disposed = false
     private cursorLocked = false
     private setupGeneration = 0
@@ -191,13 +191,16 @@ export default class Input {
         this.offsetY = 0
         this.deltas = 0
         this.trackpad = undefined
+        const { resizing } = this
         this.updateView(props)
+        this.resizing = resizing
     }
 
     // The chart has a new range array or interval. Gestures continue from there:
     // moved by `shift` when candles got new indices, or reset to another range.
     updateView({ range, interval, timeFrame, shift }: View): void {
         if (this.disposed || !this.range) return
+        this.resizing = 'refresh'
         const { drug, pinch } = this
         const replaced = range !== this.range
         const rescaled = interval !== this.interval || timeFrame !== this.timeFrame
@@ -218,7 +221,7 @@ export default class Input {
         } else {
             const t = range[1] - range[0]
             if (drug) {
-                const dt = (t * (drug.dx ?? 0)) / (drug.width ?? this.layout.width)
+                const dt = (t * (drug.dx ?? 0)) / this.layout.width
                 drug.t = t
                 drug.r = [range[0] - dt, range[1] - dt]
             }
@@ -230,6 +233,25 @@ export default class Input {
             }
         }
         this.range = range
+    }
+
+    // The layers were rebuilt. The next layout is the last one of the refresh.
+    layersReplaced(): void {
+        this.resizing = 'last'
+    }
+
+    // Other prices can resize the sidebar. If a refresh did that, keep the
+    // distance moved so far. Otherwise a drag depends on the current width only.
+    setLayout(layout: Layout): void {
+        const previous = this.layout
+        this.layout = layout
+        if (!this.resizing || layout === previous) return
+        if (this.resizing === 'last') this.resizing = null
+        const { drug } = this
+        if (!drug || !previous || previous.width === layout.width) return
+        const moved = drug.t * (drug.dx ?? 0)
+        const diff = moved / previous.width - moved / layout.width
+        drug.r = drug.r.map(ti => ti + diff)
     }
 
     private stopFade(): void {
@@ -615,16 +637,8 @@ export default class Input {
         if (this.meta.scrollLock) return false
 
         let drug = this.drug!
-        let width = this.layout.width
-        if (drug.width && drug.width !== width) {
-            // Other prices resized the sidebar. Keep the distance moved so far.
-            const moved = drug.t * (drug.dx ?? 0)
-            const diff = moved / drug.width - moved / width
-            drug.r = drug.r.map(ti => ti + diff)
-        }
-        drug.width = width
         drug.dx = drug.x - x
-        let dt = (drug.t * drug.dx) / width
+        let dt = (drug.t * drug.dx) / this.layout.width
         let d$ = this.layout.$hi - this.layout.$lo
         d$ *= (this.drug!.y - y) / this.layout.height
         let offset = this.drug!.o + d$

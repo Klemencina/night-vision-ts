@@ -313,7 +313,10 @@
             // When only panes/overlays changed (e.g. script-produced overlays),
             // update layout and remake grid without re-running fullUpdate (loadScripts).
             const remake = scan.panesChanged()
-            if (remake) scan.updatePanesHash()
+            if (remake) {
+                scan.updatePanesHash()
+                updatePointers()
+            }
             layout = new Layout(chartProps, hub, meta)
             if (refreshCursor) refreshSelection(refreshCursor.emit, refreshCursor.delay)
             events.emit('update-pane', layout) // Update all panes
@@ -353,9 +356,9 @@
         if (disposed) return
         if (opt.resetRange) {
             rangeUpdate(scan.defaultRange())
-            updatePointers()
             hub.updateRange(range)
         }
+        updatePointers()
         // Overlay constructors can capture props and register metadata.
         meta.init(props)
         meta.restore()
@@ -401,6 +404,7 @@
         }
         if (disposed) return
         scan.updatePanesHash()
+        updatePointers()
         update({ immediate: true, refreshCursor: true })
         events.emit('remake-grid')
     }
@@ -411,7 +415,8 @@
         chartProps.range = range // Instant update
     }
 
-    // Pointers hold the range array and may be in the middle of a drag
+    // Pointers hold the range array and may be in the middle of a drag.
+    // Call this before the first layout of a refresh.
     function updatePointers(shift) {
         events.emit('update-view', { range, interval, timeFrame, shift })
     }

@@ -2762,3 +2762,48 @@ test('a refresh ends a held Shift measurement without moving the chart', async t
     assert.notDeepEqual(await range(), before)
     await page.mouse.up()
 })
+
+for (const indexBased of [false, true]) {
+    test(`a drag returns to its start when the grid changes width without a refresh, index mode ${indexBased}`, async t => {
+        const { page } = await createRefreshPage(t, { indexBased })
+        // Prices lose a digit after candle 375, so panning there widens the grid.
+        const refresh = () => page.evaluate(async () => {
+            const { chart, row, ready } = window.view
+            chart.hub.mainOv.settings.precision = 5
+            await chart.setSeries(Array.from({ length: 600 }, (_, i) => {
+                const price = i < 375 ? 101000 + i % 7 : 99000 + i % 7
+                return [row(i)[0], price, price + 2, price - 2, price + 1, 10]
+            }), { resetRange: false })
+            await ready()
+        })
+        await refresh()
+        const start = await page.evaluate(() => [...window.view.chart.range])
+        const drag = async (from, to) => {
+            const widths = new Set()
+            const step = Math.sign(to - from) * 40
+            for (let x = from + step; x !== to + step; x += step) {
+                await page.mouse.move(x, 200)
+                widths.add(await page.evaluate(async () => {
+                    await window.view.frame()
+                    await window.view.frame()
+                    return window.view.chart.layout.main.width
+                }))
+            }
+            return widths.size
+        }
+        await page.mouse.move(160, 200)
+        await page.mouse.down()
+        assert.ok(await drag(160, 760) > 1, 'the width changes')
+        await drag(760, 160)
+        assert.deepEqual(await page.evaluate(() => [...window.view.chart.range]), start)
+
+        // After a refresh, too, only the refresh itself corrects the width
+        await drag(160, 200)
+        await refresh()
+        const refreshed = await page.evaluate(() => [...window.view.chart.range])
+        await drag(200, 760)
+        await drag(760, 200)
+        assert.deepEqual(await page.evaluate(() => [...window.view.chart.range]), refreshed)
+        await page.mouse.up()
+    })
+}
