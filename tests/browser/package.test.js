@@ -1774,6 +1774,113 @@ for (const indexBased of [false, true]) {
     })
 }
 
+test('keeps ordinary resize scaling and discards a stale view after a pan or remount', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const { chart } = window
+        async function resize(width) {
+            chart.width = width
+            for (let i = 0; i < 3; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+            return [...chart.range]
+        }
+        const actual = []
+        const expected = []
+        for (const width of [720, 410, 820, 1050, 700]) {
+            const [left, right] = chart.range
+            const space = chart.layout.main.spacex
+            const scale = (space + (width - chart.width)) / space
+            const first = chart.hub.mainOv.data[0][0] - 30000
+            expected.push([Math.max(first, right - (right - left) * scale), right])
+            actual.push(await resize(width))
+        }
+        chart.goto(chart.range[1] - 600000)
+        const panned = [...chart.range]
+        await resize(0)
+        const restored = await resize(700)
+        await resize(500)
+        chart.timezone = 2
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        const remounted = [...chart.range]
+        await resize(0)
+        return { actual, expected, panned, restored, remounted, final: await resize(500) }
+    })
+    assert.deepEqual(result.actual, result.expected)
+    assert.deepEqual(result.restored, result.panned)
+    assert.deepEqual(result.final, result.remounted)
+})
+
+test('scales animated reveals from the full plot, including edits while hidden', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const { chart, sampleRows } = window
+        const root = chart.root
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+        const settle = async () => {
+            for (let i = 0; i < 4; i++) await frame()
+        }
+        async function resize(width, animate = false) {
+            root.style.transition = animate ? 'width 300ms ease' : 'none'
+            root.style.width = width + 'px'
+            if (animate) {
+                const [transition] = root.getAnimations()
+                await transition.finished
+            }
+            await settle()
+        }
+        await chart.setSeries(sampleRows(1500))
+        await settle()
+        const initial = [...chart.range]
+        const space = chart.layout.main.spacex
+        await resize(0, true)
+        const collapsed = [...chart.range]
+        await resize(700, true)
+        const smaller = [...chart.range]
+        await resize(900)
+        root.style.display = 'none'
+        await settle()
+        root.style.width = '0px'
+        root.style.display = ''
+        await settle()
+        await resize(899.98, true)
+        const revealed = [...chart.range]
+        await resize(0, true)
+        await chart.setSeries(sampleRows(1510))
+        await settle()
+        const reset = [...chart.range]
+        await resize(900)
+        const replaced = [...chart.range]
+        await resize(0, true)
+        chart.range = [reset[1] - 100 * 60000, reset[1]]
+        await chart.updateCandle(sampleRows(1511).at(-1))
+        chart.scroll()
+        await settle()
+        const scrolled = [...chart.range]
+        await resize(900, true)
+        const reopened = [...chart.range]
+        chart.resize(700, 500)
+        chart.resize(0, 500)
+        await settle()
+        chart.resize(900, 500)
+        await settle()
+        return { initial, space, collapsed, smaller, revealed, reset, replaced,
+            scrolled, reopened, batched: [...chart.range] }
+    })
+    const { initial, space, reset, scrolled } = result
+    assert.deepEqual(result.collapsed, initial)
+    assert.deepEqual(result.smaller, [
+        initial[1] - (initial[1] - initial[0]) * ((space - 200) / space), initial[1]
+    ])
+    assert.deepEqual(result.revealed, initial)
+    assert.deepEqual(result.replaced, reset)
+    assert.deepEqual(scrolled, [reset[1] - 99 * 60000, reset[1] + 60000])
+    assert.deepEqual(result.reopened, scrolled)
+    assert.deepEqual(result.batched, scrolled)
+})
+
 test('uses the initial range when first shown after mounting hidden', async t => {
     const page = await openChartPage(t)
     await page.evaluate(() => {
@@ -1781,13 +1888,12 @@ test('uses the initial range when first shown after mounting hidden', async t =>
         window.createChart()
     })
     await page.waitForFunction(() => window.chart.width === 0 && window.indicator()?.data.length)
-    const range = await page.evaluate(() => {
-        const initial = [...window.chart.range]
-        window.chart.root.style.display = ''
-        return initial
-    })
+    await page.evaluate(() => { window.chart.root.style.display = '' })
     await page.waitForFunction(() => window.chart.width === 900 && window.hasCandlePixels())
-    assert.deepEqual(await page.evaluate(() => [...window.chart.range]), range)
+    const start = 1704067200000
+    assert.deepEqual(await page.evaluate(() => [...window.chart.range]), [
+        start + 28.5 * 60000, start + 84.5 * 60000
+    ])
 })
 
 async function openChartPage(t, deviceScaleFactor = 1) {

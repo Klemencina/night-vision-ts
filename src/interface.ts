@@ -113,12 +113,12 @@ class NightVision {
     public scriptHub!: ScriptsType
     public root: HTMLElement | null
     public comp: ReturnType<typeof mount> | null = null
-    private _beforeCollapse: { width: number, space: number } | null = null
-    private _shrink: {
+    private _resizeStart: {
         width: number
+        space: number
         range: [number, number]
         expected: [number, number]
-        collapsed: boolean
+        phase: 'shrinking' | 'hidden' | 'opening'
     } | null = null
     private _pendingRemountRange: [number, number] | null = null
 
@@ -325,6 +325,7 @@ class NightVision {
     // Remount component with new props (Svelte 5 way to update props from outside)
     _remount(range?: [number, number] | null): void {
         if (!this.root) return
+        if (this._resizeStart?.phase !== 'hidden') this._resizeStart = null
         if (range) this._pendingRemountRange = range
         if (this.comp) {
             unmount(this.comp)
@@ -397,40 +398,50 @@ class NightVision {
         if (!range) return null
 
         const layout = this.layout as any
-        const previous = this._beforeCollapse
-        const prevWidth = previous?.width ?? this._props.width ?? layout?.botbar?.width
-        if (!prevWidth || !Number.isFinite(prevWidth) || prevWidth <= 0) return range
-
-        const prevSpace = previous?.space ?? layout?.main?.spacex ?? prevWidth
-        if (!Number.isFinite(prevSpace) || prevSpace <= 0) return range
-
-        // A narrow plot rounds away timestamp precision. Remember where a
-        // collapse animation started, but discard it on any other range edit.
-        const shrink = this._shrink
-        if (shrink && (range[0] !== shrink.expected[0] || range[1] !== shrink.expected[1])) {
-            this._shrink = null
+        const width = this._props.width ?? layout?.botbar?.width
+        const space = layout?.main?.spacex ?? width
+        let start = this._resizeStart
+        const current = this._pendingRemountRange ?? range
+        if (start?.phase === 'hidden') {
+            // A series reset, scroll or range edit belongs to the full plot.
+            start.range = current
+        } else if (start && (
+            current[0] !== start.expected[0] || current[1] !== start.expected[1] ||
+            (start.phase === 'shrinking' && nextWidth > width) ||
+            (start.phase === 'opening' && nextWidth < width)
+        )) {
+            // A visible range edit or a change of direction ends the sequence.
+            start = null
         }
-        // Once the sidebars fill the plot, keep its last usable dimensions.
-        // Data updates can still change the range while the chart is hidden.
-        const nextSpace = prevSpace + (nextWidth - prevWidth)
-        if (nextSpace < 1) {
-            if (this._shrink) this._shrink.collapsed = true
-            this._beforeCollapse = { width: prevWidth, space: prevSpace }
-            return range
+        if (!start && nextWidth < width && space > 0) {
+            start = { width, space, range, expected: range, phase: 'shrinking' }
         }
-        this._beforeCollapse = null
-        if (this._shrink?.collapsed && nextWidth >= this._shrink.width) {
-            const start = this._shrink
-            this._shrink = null
-            if (nextWidth === start.width) return start.range
-        }
-        if (previous && nextWidth === prevWidth) return range
+        this._resizeStart = start
 
-        const span = range[1] - range[0]
+        // Narrow frames can change the sidebar or clamp the range at the
+        // first candle. Restore the full view once no plot pixel remains,
+        // then scale each opening frame from the same dimensions.
+        if (start && start.space + (nextWidth - start.width) < 1) {
+            start.phase = 'hidden'
+            return start.range
+        }
+
+        const base = start && start.phase !== 'shrinking' ? start : { width, space, range }
+        if (start && start.phase !== 'shrinking') {
+            start.phase = 'opening'
+            if (this._sameSize(nextWidth, start.width)) {
+                this._resizeStart = null
+                return start.range
+            }
+            if (nextWidth > start.width) this._resizeStart = null
+        }
+        if (!Number.isFinite(base.space) || base.space <= 0 || !base.width) return range
+        const nextSpace = base.space + (nextWidth - base.width)
+        const span = base.range[1] - base.range[0]
         if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(nextSpace)) return range
 
-        const nextSpan = span * (nextSpace / prevSpace)
-        const nextRange: [number, number] = [range[1] - nextSpan, range[1]]
+        const nextSpan = span * (Math.max(1, nextSpace) / base.space)
+        const nextRange: [number, number] = [base.range[1] - nextSpan, base.range[1]]
         const main = this.hub.mainOv?.data
         const first = main?.[0]
         if (first) {
@@ -438,12 +449,7 @@ class NightVision {
             const interval = this.scan.interval || 1
             nextRange[0] = Math.max(nextRange[0], firstTi - interval * 0.5)
         }
-        if (!this._shrink && nextWidth < prevWidth) {
-            this._shrink = { width: prevWidth, range, expected: nextRange, collapsed: false }
-        } else if (this._shrink) {
-            if (nextWidth > prevWidth && !this._shrink.collapsed) this._shrink = null
-            else this._shrink.expected = nextRange
-        }
+        if (start) start.expected = nextRange
         return nextRange
     }
 
