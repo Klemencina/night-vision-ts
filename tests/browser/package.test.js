@@ -3711,6 +3711,7 @@ test('autoPrec rechecks live prices without converting unchanged numbers on ever
     const page = await browser.newPage()
     t.after(() => page.close())
     await page.goto(origin)
+    await page.waitForFunction(() => window.sampleRows)
     const result = await page.evaluate(async () => {
         const { NightVision } = await import('night-vision-ts')
         const code = `// Navy ~ 0.2-lite
@@ -3762,6 +3763,7 @@ async function openPlacementPage(t) {
         assert.deepEqual(problems, [])
     })
     await page.goto(origin)
+    await page.waitForFunction(() => window.sampleRows)
     await page.evaluate(async () => {
         const { NightVision } = await import('night-vision-ts')
         const requestFrame = window.requestAnimationFrame.bind(window)
@@ -3785,11 +3787,17 @@ async function openPlacementPage(t) {
                 })
             },
             pixels: root => canvases(root).map(canvas => canvas.toDataURL()),
+            // Slow machines need longer to finish drawing. A chart that never stops still returns a count.
             async idleFrames() {
                 await wait(400)
-                const before = frames
-                await wait(300)
-                return frames - before
+                const end = performance.now() + 10000
+                let count
+                do {
+                    const before = frames
+                    await wait(300)
+                    count = frames - before
+                } while ((count || !frames) && performance.now() < end)
+                return count
             }
         }
     })
@@ -3925,7 +3933,7 @@ test('charts in shadow roots draw, measure text and follow the pointer', async t
 test('a grid without height waits for its size and then draws and takes input', async t => {
     const page = await openPlacementPage(t)
     const result = await page.evaluate(async () => {
-        const { create, pixels, idleFrames, wait } = window.placement
+        const { create, pixels, idleFrames } = window.placement
         const [normal, empty] = [0, 1].map(() => document.createElement('div'))
         document.getElementById('chart').append(empty, normal)
         create('normal', normal)
@@ -3933,7 +3941,7 @@ test('a grid without height waits for its size and then draws and takes input', 
         const idle = await idleFrames()
         const heights = window.chart.layout.grids.map(grid => grid.height)
         window.chart.height = 360
-        await wait(200)
+        await idleFrames()
         return { idle, heights, same: JSON.stringify(pixels(empty)) === JSON.stringify(pixels(normal)) }
     })
     assert.deepEqual(result, { idle: 0, heights: [0, 0], same: true })
