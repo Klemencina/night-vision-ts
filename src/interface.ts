@@ -123,6 +123,13 @@ class NightVision {
     public scriptHub!: ScriptsType
     public root: HTMLElement | null
     public comp: ReturnType<typeof mount> | null = null
+    private _resizeStart: {
+        width: number
+        space: number
+        range: [number, number]
+        expected: [number, number]
+        phase: 'initial' | 'shrinking' | 'hidden' | 'opening'
+    } | null = null
     private _pendingRemountRange: [number, number] | null = null
 
     constructor(target: string | HTMLElement, props: NightVisionProps = {}) {
@@ -329,6 +336,7 @@ class NightVision {
     // Remount component with new props (Svelte 5 way to update props from outside)
     _remount(range?: [number, number] | null): void {
         if (!this.root) return
+        if (this._resizeStart?.phase !== 'hidden') this._resizeStart = null
         if (range) this._pendingRemountRange = range
         if (this.comp) {
             unmount(this.comp)
@@ -384,7 +392,7 @@ class NightVision {
     _syncSizeFromRoot(): void {
         if (!this.root || typeof this.root.getBoundingClientRect !== 'function') return
         const rect = this.root.getBoundingClientRect()
-        if (Number.isFinite(rect.width) && rect.width > 0) {
+        if (Number.isFinite(rect.width) && rect.width >= 0) {
             this._props.width = rect.width
         }
         if (Number.isFinite(rect.height) && rect.height > 0) {
@@ -401,21 +409,63 @@ class NightVision {
         if (!range) return null
 
         const layout = this.layout as any
-        const prevWidth = this._props.width ?? layout?.botbar?.width
-        if (!prevWidth || !Number.isFinite(prevWidth) || prevWidth <= 0) return range
+        const width = this._props.width ?? layout?.botbar?.width
+        const space = layout?.main?.spacex ?? width
+        let start = this._resizeStart
+        const current = this._pendingRemountRange ?? range
+        // A chart mounted without a plot has no width to scale from.
+        if (!start && space < 1 && nextWidth > width) {
+            start = { width, space, range, expected: current, phase: 'initial' }
+        }
+        if (start?.phase === 'hidden') {
+            // A series reset, scroll or range edit belongs to the full plot.
+            start.range = current
+        } else if (start) {
+            const left = current[0] - start.expected[0]
+            const right = current[1] - start.expected[1]
+            const growing = nextWidth > width
+            if (start.phase === 'initial' && growing && !left && !right) {
+                this._resizeStart = start
+                return current
+            }
+            const tolerance = 2 * Number.EPSILON * Math.max(Math.abs(current[0]), Math.abs(current[1]))
+            if (start.phase === 'initial' || growing !== (start.phase === 'opening') ||
+                Math.abs(left - right) > tolerance) {
+                start = null
+            } else if (right) {
+                // A pan or live scroll moves both ends without changing zoom.
+                start.range = [start.range[0] + right, start.range[1] + right]
+            }
+        }
+        if (!start && nextWidth < width && space > 0) {
+            start = { width, space, range, expected: range, phase: 'shrinking' }
+        }
+        this._resizeStart = start
 
-        const span = range[1] - range[0]
-        if (!Number.isFinite(span) || span <= 0) return range
+        // Narrow frames can change the sidebar or clamp the range at the
+        // first candle. Restore the full view once no plot pixel remains,
+        // then scale each opening frame from the same dimensions.
+        if (start && start.space + (nextWidth - start.width) < 1) {
+            start.phase = 'hidden'
+            return start.range
+        }
 
-        const prevSpace = layout?.main?.spacex
-        const nextSpace =
-            prevSpace && Number.isFinite(prevSpace) && prevSpace > 0
-                ? Math.max(1, prevSpace + (nextWidth - prevWidth))
-                : nextWidth
-        if (!Number.isFinite(nextSpace) || nextSpace <= 0) return range
+        const base = start && start.phase !== 'shrinking' ? start : { width, space, range }
+        if (start && start.phase !== 'shrinking') {
+            start.phase = 'opening'
+            if (this._sameSize(nextWidth, start.width)) {
+                this._resizeStart = null
+                return start.range
+            }
+            if (nextWidth > start.width) this._resizeStart = null
+        }
+        if (!Number.isFinite(base.space) || base.space <= 0 || !base.width) return range
+        const nextSpace = base.space + (nextWidth - base.width)
+        const span = base.range[1] - base.range[0]
+        if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(nextSpace)) return range
 
-        const nextSpan = span * (nextSpace / (prevSpace || prevWidth))
-        const nextRange: [number, number] = [range[1] - nextSpan, range[1]]
+        const nextSpan = span * (Math.max(1, nextSpace) / base.space)
+        const nextRange: [number, number] = [base.range[1] - nextSpan, base.range[1]]
         const main = this.hub.mainOv?.data
         const first = main?.[0]
         if (first) {
@@ -423,6 +473,7 @@ class NightVision {
             const interval = this.scan.interval || 1
             nextRange[0] = Math.max(nextRange[0], firstTi - interval * 0.5)
         }
+        if (start) start.expected = nextRange
         return nextRange
     }
 
@@ -986,7 +1037,9 @@ class NightVision {
         const heightChanged = !this._sameSize(this._props.height, height)
         if (!widthChanged && !heightChanged) return
 
-        const range = widthChanged ? this._rangeForWidth(width) : this._copyRange()
+        const range = widthChanged
+            ? this._rangeForWidth(width)
+            : this._pendingRemountRange || this._copyRange()
         this._props.width = width
         this._props.height = height
         this._resizeMounted(range)
