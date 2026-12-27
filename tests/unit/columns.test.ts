@@ -212,6 +212,16 @@ describe('columns give the results & buffers of the original loop', { timeout: 6
         await check([['Ichimoku', { displacement: 1 }]], candles(300, change))
     })
 
+    it('for a block that ends at a time of -0', async () => {
+        // The clock of the sampled series stays there, as the last candle comes too early
+        const rows = candles(129, (x, i) => set(0, i < 127 ? i - 127 : i === 127 ? -0 : 0.5)(x))
+        const used = watch()
+        await both(x => x.run([['Ichimoku']], rows, { tf: 1 }))
+        expect(used.size).toBe(1)
+        const clocks = Object.values<any>(fast.se.map.Ichimoku0.env.tss).flatMap(x => x.__t0__ ?? [])
+        expect(clocks).toEqual([0, 0, 0])
+    })
+
     it('for every length of a short history', async () => {
         const rows = candles(135)
         for (let n = 0; n <= 135; n++) {

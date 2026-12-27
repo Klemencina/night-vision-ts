@@ -112,7 +112,8 @@ export class Columns {
             const y = this.cols.get(id)
             if (!y) continue
             for (let k = 0; k < ts.length; k++) ts[k] = y[this.pad + this.n - 1 - k]
-            if (ts.__tf__) ts.__t0__ = this.last
+            // As in Sampler, which never gives -0
+            if (ts.__tf__) ts.__t0__ = this.last - this.last % ts.__tf__
         }
     }
 
