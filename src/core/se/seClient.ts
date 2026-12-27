@@ -2,6 +2,7 @@
 
 import { candlePrecision } from '../candleData'
 import { packRows } from './rowTransfer'
+import { independent } from './independent'
 import type { Overlay, Pane } from '../dataHub'
 import type { OverlayUpdate } from './script_engine'
 
@@ -16,14 +17,6 @@ interface WebWork {
     onevent: (e: any) => void
     exec: (type: string, data: any) => Promise<any>
 }
-
-// These built-ins only read OHLCV and their own props, and write to pane.self.
-// Review new scripts for shared series, cross-pane output and dependencies first.
-const independent = new Set([
-    'ALMA', 'ATR', 'ATRp', 'BB', 'BBW', 'CCI', 'CMO', 'COG', 'DMI', 'EMA', 'HMA',
-    'Ichimoku', 'KC', 'KCW', 'MACD', 'MOM', 'Ribbon', 'ROC', 'RSI', 'SAR', 'SMA',
-    'Stoch', 'SWMA', 'TSI', 'VWMA', 'WilliamsR'
-])
 
 // Use JSON keys only for plain options that round-trip without coercion.
 function simpleOptions(options: unknown, settings = false): boolean {

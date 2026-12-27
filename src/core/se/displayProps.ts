@@ -1,6 +1,8 @@
 // Finds the props which can change without recalculating an indicator.
 // The answer comes from the source which the worker executes. Any syntax
 // outside this narrow form returns undefined and keeps the full calculation.
+// This is not a sandbox. The patterns suit shipped sources, and the worker
+// never gets here once a custom source was loaded.
 
 interface Code {
     init?: string
@@ -12,7 +14,7 @@ const ALIAS = /^\s*let \$ = \$props\s*$/m
 const READS = /\$(?:props)?\.(\w+)/g
 const STRINGS = /(['"`])[^'"`$\\\n]*\1/g
 // prop() declarations with literal defaults, then one this.specs literal
-const INIT = /^\s*(?:prop\('\w+', \{[^{}$()]*(?:autoPrec\(\))?\s*\}\)\s*)*this\.specs = (\{[^]*\})\s*$/
+const INIT = /^\s*(?:prop\('\w+', \{[^{}$()=`]*(?:autoPrec\(\))?\s*\}\)\s*)*this\.specs = (\{[^]*\})\s*$/
 // The last statement draws the only overlay and is the only use of the specs
 const UPDATE = /^([^]*\n|)\s*[A-Z]\w*\(([^\n]*), this\.specs\)\s*$/
 // Other overlays, dynamic access to props or the environment, and functions
@@ -21,7 +23,7 @@ const UNSAFE = new RegExp([
     /['"`\\$]|\/[/*]/,
     /\b[A-Z]\w*\s*\(/,
     /\b(?:this|self|globalThis|window|se|shared|data|pane|eval|Function|import|arguments)\b/,
-    /\b(?:prop|settings|modify|signal|signalif|chart|view|sym|sample|now|onclose|buffsize)\b/
+    /\b(?:prop|settings|modify|signal|signalif|chart|view|sym|sample|now|onclose|buffsize|random)\b/
 ].map(x => x.source).join('|'))
 
 function reads(src: string): Set<string> {

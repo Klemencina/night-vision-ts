@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Parser from '../../src/core/navy/parser'
 import se from '../../src/core/se/script_engine'
+import { independent } from '../../src/core/se/independent'
 import { displayProps, onlyDisplay } from '../../src/core/se/displayProps'
 import '../../src/core/se/worker'
 
@@ -43,7 +44,7 @@ const history = (rows = candles(120)): Command =>
     ['upload-data', { meta: { tf: minute, range: [0, 1] }, dss: { ohlcv: rows } }]
 const layout = (names: string[], script: any = {}): Command => ['exec-all-scripts', [0, 1].map(n => ({
     id: n, uuid: `pane-${n}`, scripts: names.flatMap((type, i) =>
-        i % 2 === n ? [{ uuid: type, type, props: {}, settings: {}, ...script }] : [])
+        i % 2 === n ? [{ uuid: type, type, props: {}, settings: {}, ...structuredClone(script) }] : [])
 }))]
 
 // Runs commands through the worker and counts historical candles for each.
@@ -147,11 +148,106 @@ describe('display-only indicator edits', () => {
             ['exec-sel', { SMA: { color: '#888888' } }],
             ['update-data', tick(last + 2 * minute, 70)]
         ])
-        // A tick requires a new run of the edited script. Other edits do not.
-        expect(work.slice(3)).toEqual([0, 1, 120, 0, 120, 120, 0, 1, 1, 121, 0, 121, 1])
+        // Only edits which change a length process the history again.
+        expect(work.slice(3)).toEqual([0, 1, 0, 0, 120, 0, 0, 1, 1, 121, 0, 0, 1])
     })
 
+    it('settles only calculated scripts, and only supported ones survive a tick', async () => {
+        const mfi: Command = ['exec-sel', { MFI: { color: 'red' } }]
+        const sma: Command = ['exec-sel', { SMA: { color: 'red' } }]
+        const work = await matches([
+            upload(), history(), layout(['MFI', 'SMA', 'EMA']), mfi,
+            ['update-data', tick(last, 90)], sma, mfi, mfi,
+            ['send-meta-info', { tf: minute, range: [0, 1] }], ['update-data', tick(last, 91)],
+            sma, ['update-data', tick(last, 92)], sma, ['exec-sel', { EMA: { color: 'red' } }]
+        ])
+        expect(work.slice(3)).toEqual([0, 1, 0, 120, 0, 0, 1, 120, 1, 0, 120])
+    })
+
+    it('does not retain ids which have no script', async () => {
+        const stale = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`stale-${i}`, {}]))
+        const restyle = se.restyle
+        const sizes: number[] = []
+        se.restyle = (delta, settled) => {
+            sizes.push(settled.size)
+            return restyle.call(se, delta, settled)
+        }
+        try {
+            await run([upload(), history(), layout(['SMA']), ['exec-sel', stale], ['exec-sel', { SMA: { color: 'red' } }]])
+        } finally {
+            se.restyle = restyle
+        }
+        expect(sizes).toEqual([1, 1])
+    })
+
+    it('removes an overlay which another script assigned to the edited producer', async () => {
+        const work = await matches([upload(), history(), ['exec-all-scripts', [{
+            id: 0, uuid: 'pane-0', scripts: [
+                { uuid: 'a', type: 'EMA', props: {}, settings: {}, overlay: { prod: 'b' } },
+                { uuid: 'b', type: 'SMA', props: {}, settings: {} }
+            ]
+        }]], ['exec-sel', { b: { color: 'red' } }], ['update-data', tick(last, 90)]])
+        expect(work[3]).toBe(0)
+    })
+
+    // Deterministic sequences, so a failure names the seed which found it.
+    for (let seed = 1; seed <= 12; seed++) {
+        it(`matches full runs after random live updates, seed ${seed}`, async () => {
+            let state = seed * 7919
+            const random = () => {
+                state = Math.imul(state, 1664525) + 1013904223 >>> 0
+                return state / 2 ** 32
+            }
+            const size = [2, 3, 12, 40][seed % 4]
+            const row = (time: number) => {
+                const x = random() < 0.12 && seed % 3 === 0 ? (random() < 0.7 ? NaN : 0) : 20 + random() * 100
+                return [time, x, x + random() * 5, x - random() * 6, x + random() - 0.5, random() * 100]
+            }
+            const names = [...independent]
+            const rows = Array.from({ length: size }, (_, i) => row(minute * (100 + i)))
+            const props = seed % 2 ? {} : { length: 3, number: 4, step: 3, smooth: 2, fast: 3, slow: 7,
+                short: 2, long: 4, paramK: 3, paramD: 4, convLength: 3, baseLength: 4, laggingLength: 6 }
+            const commands: Command[] = [upload(), history(structuredClone(rows)), layout(names, { props })]
+            const fast: number[] = []
+            let shown = 0
+            for (let i = 0; i < 25; i++) {
+                const changes: number[][] = []
+                for (let n = 1 + Math.floor(random() * 4); n--;) {
+                    const end = rows[rows.length - 1][0]
+                    const kind = random()
+                    if (kind < 0.35) rows.push(row(end + minute))
+                    else if (kind < 0.45) rows.push(row(end + minute * (2 + Math.floor(random() * 9))))
+                    else if (kind < 0.75) rows[rows.length - 1] = row(end)
+                    // Late rows are ignored. Duplicates revise the last candle.
+                    else if (kind < 0.85) { changes.push(row(end - minute * (1 + Math.floor(random() * 5)))); continue }
+                    changes.push(rows[rows.length - 1])
+                    if (kind > 0.93) changes.push(changes[changes.length - 1])
+                }
+                commands.push(['update-data', { ohlcv: structuredClone(changes) }])
+                // A correction to an older candle arrives as a new history.
+                const corrected = random() < 0.08
+                if (corrected) {
+                    const at = Math.floor(random() * (rows.length - 1))
+                    rows[at] = row(rows[at][0])
+                    commands.push(history(structuredClone(rows)))
+                    if (random() < 0.5) commands.push(layout(names, { props }))
+                }
+                const some = names.filter(x => x !== 'Ichimoku' && random() < 0.4)
+                if (!some.length) some.push('SMA')
+                commands.push(['exec-sel', Object.fromEntries(some.map(x => [x, { zIndex: ++shown }]))])
+                if (!corrected) fast.push(commands.length - 1)
+                if (random() < 0.2) commands.push(['exec-sel', { RSI: { length: 2 + Math.floor(random() * 30) } }])
+            }
+            const work = await matches(commands)
+            // Make sure that the comparison covers edits which skip the history.
+            expect(fast.filter(i => work[i] === 0).length).toBeGreaterThan(3)
+        })
+    }
+
     it.each<[string, Command[], any]>([
+        ['a tick without a valid time', [['update-data', { ohlcv: [[NaN, 1, 2, 0, 1, 1]] }],
+            ['update-data', tick(last + minute, 90)]], { color: 'red' }],
+        ['a tick with other data', [['update-data', { ...tick(last, 90), extra: [] }]], { color: 'red' }],
         ['another command', [['send-meta-info', { tf: minute, range: [0, 1] }]], { color: 'red' }],
         ['a new upload', [history()], { color: 'red' }],
         ['an object value', [], { color: { val: 'red' } }],
@@ -205,6 +301,8 @@ describe('display-only indicator edits', () => {
             { init, update: `let p = $props\n${update}` },
             { init, update: `let x = self.src.props\n${update}` },
             { init, update: `signal('x', 1)\n${update}` },
+            { init, update: `let x = Math.random()\n${update}` },
+            { init: init.replace("'red'", 'self.src.props.length = 1'), update },
             { init, update: `Splines([1], this.specs)\n${update}` },
             { init, update: `let s = this.specs\n${update}` },
             { init, update: `${update}\nlet z = 1` },

@@ -4,6 +4,7 @@ import se, { mergeDeltas } from './script_engine'
 import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
+import { independent } from './independent'
 import { changedTail, matchesRows, packRows, unpackRows } from './rowTransfer'
 
 // Storage of indicators & overlays
@@ -71,10 +72,15 @@ function complete(e: WorkerMessage, type: string): void {
 // can supply live environments. Errors and other commands break the chain.
 let editRevision: number | undefined
 
-// Scripts whose rows come from a full run with no other command since then.
+// Scripts whose rows match a full run. Only edits and live ticks keep them.
 // Custom sources could alter shared code, so they rule this out for good.
 let settled = new Set<string>()
 let customLoaded = false
+
+// Rows without a valid time do not line up with a later full run.
+function plainTick(data: Record<string, any[][]>): boolean {
+    return Object.keys(data).length === 1 && data.ohlcv.every(row => Number.isFinite(row[0]))
+}
 
 async function handleMessage(e: WorkerMessage): Promise<void> {
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
@@ -113,6 +119,12 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 if (e.data.data.ohlcv) {
                     se.update(e.data.data.ohlcv, e)
                     if (current) editRevision = e.data.revision
+                    if (plainTick(e.data.data)) {
+                        for (const id of reusable) {
+                            if (!independent.has(se.map[id]?.type)) reusable.delete(id)
+                        }
+                        settled = reusable
+                    }
                 } else {
                     complete(e, 'update-data-done')
                 }
@@ -152,7 +164,12 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             break
         case 'exec-sel':
             if (!await se.restyle(e.data.data, reusable)) await se.exec_sel(e.data.data)
-            if (!customLoaded) settled = new Set([...reusable, ...Object.keys(e.data.data)])
+            if (!customLoaded) {
+                for (const id of Object.keys(e.data.data)) {
+                    if (Object.hasOwn(se.map, id)) reusable.add(id)
+                }
+                settled = reusable
+            }
             complete(e, 'exec-sel-done')
             break
         default:

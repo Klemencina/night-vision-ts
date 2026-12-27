@@ -225,7 +225,8 @@ class ScriptEngine {
             script.env.init()
             const { name = ov.name, settings = {}, props = {} } = script.env.output.specs
             Object.assign(ov, { name, settings, props, uuid: Utils.uuid3() })
-            pane.overlays = pane.overlays.filter((x: any) => x !== ov)
+            // An override can assign another script's overlay to this producer.
+            this.clear_script_overlays(script.uuid)
             pane.overlays.push(ov)
         }
         this.perf = Utils.now() - t1
