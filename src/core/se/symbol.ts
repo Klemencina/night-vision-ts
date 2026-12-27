@@ -153,6 +153,11 @@ export default class Sym {
                     this.low.__fn__!(dp[idx.low], t)
                     this.close.__fn__!(dp[idx.close], t)
                     this.vol.__fn__!(dp[idx.vol], t)
+                    // The samplers have opened the candle, add the other rows directly
+                    if (t < this.vol.__t0__! + this.vol.__tf__!) {
+                        this.sample_rest(i + 1, t1)
+                        break
+                    }
                 }
                 if (noevent) {
                     if (this.fillgaps === false && !this.main) return false
@@ -172,6 +177,26 @@ export default class Sym {
                 break
         }
         return true
+    }
+
+    // Same reads and writes as calling the samplers for each row, without the calls
+    private sample_rest(i: number, t1: number): void {
+        const data = this.data as any[]
+        const idx = this.idx
+        const { high, low, close, vol } = this
+        for (; i < data.length; i++) {
+            const dp = data[i]
+            if (dp[idx.time] >= t1) break
+            // Rows of a script can have getters, read each field once and in order
+            void dp[idx.open]
+            const h = dp[idx.high]
+            if (h > high[0]) high[0] = h
+            const l = dp[idx.low]
+            if (l < low[0]) low[0] = l
+            close[0] = dp[idx.close]
+            const v = dp[idx.vol]
+            vol[0] += v
+        }
     }
 
     update_copy(x: any, t?: number): boolean {
