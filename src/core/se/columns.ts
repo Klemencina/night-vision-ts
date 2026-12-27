@@ -8,7 +8,7 @@
 import type { TimeSeries } from './script_std'
 import type { default as ScriptEngine } from './script_engine'
 import { onlyShippedScripts } from './shippedScripts'
-import KERNELS, { SOURCES, type Kernel } from './columnKernels'
+import KERNELS, { type Kernel } from './columnKernels'
 
 export const BLOCK = 5000 // Candles between two pauses of the engine
 const MIN = 64 // Shortest block, also the candles before the first one
@@ -302,11 +302,9 @@ export default class ColumnRun {
         if (!onlyShippedScripts() || Object.keys(se.mods).length) return
         if (!Number.isInteger(se.tf) || Object.values(se.tss).some(ts => ts.__tf__)) return
         for (const id of sel) {
-            const { type, code, props } = se.map[id]
-            // An unknown script can do anything to the others, so it stops all columns.
+            const { type, props } = se.map[id]
             // Other props can fail on a candle where the columns are ahead of it
-            if (!Object.hasOwn(SOURCES, type) || SOURCES[type] !== sourceHash(code) ||
-                !Object.values(props).every(isPlain)) {
+            if (!Object.values(props).every(isPlain)) {
                 this.kernels.clear()
                 return
             }
@@ -390,14 +388,6 @@ export default class ColumnRun {
         columns.restore()
         return true
     }
-}
-
-/** Hash of all parsed sections, the same as in SOURCES if the script was reviewed */
-export function sourceHash({ init, update, post }: Record<string, string | undefined>): string {
-    const text = [init, update, post].map(x => x || '').join('\n[]\n').replace(/\r/g, '')
-    let hash = 0x811c9dc5
-    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
-    return `${text.length}-${(hash >>> 0).toString(16)}`
 }
 
 function isPlain(x: unknown): boolean {

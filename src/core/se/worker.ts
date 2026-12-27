@@ -70,7 +70,7 @@ function complete(e: WorkerMessage, type: string): void {
 async function handleMessage(e: WorkerMessage): Promise<void> {
     switch (e.data.type) {
         case 'upload-scripts':
-            setBuiltIns(e.data.data.builtIns)
+            setBuiltIns(e.data.data.builtIns, e.data.data.iScripts)
             ;(self as any).scriptLib = e.data.data
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break
