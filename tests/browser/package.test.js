@@ -497,6 +497,35 @@ for (const format of ['esm', 'umd']) {
                     await checkSma(page)
                 })
 
+                if (indexBased) await t.test('aligns a sparse overlay after a worker tick', async () => {
+                    const result = await page.evaluate(async () => {
+                        const chart = window.chart
+                        const rows = chart.hub.mainOv.data
+                        const id = await chart.addOverlay(0, {
+                            type: 'Spline', data: [0, 20, 40, 60].map(i => [rows[i][0] + 30000, 100])
+                        })
+                        const range = [...chart.range]
+                        const timestamp = rows[47][0]
+                        try {
+                            chart.range = [50, 79]
+                            const overlay = chart.hub.allOverlays().find(ov => ov.uuid === id)
+                            let reads = 0
+                            Object.defineProperty(rows[47], 0, {
+                                configurable: true, get() { reads++; return timestamp }
+                            })
+                            overlay.data[2][0] -= 30000
+                            await chart.updateCandle([...rows.at(-1)])
+                            return { reads, offset: overlay.indexOffset }
+                        } finally {
+                            rows[47] = [timestamp, ...rows[47].slice(1)]
+                            await chart.removeOverlay(0, id)
+                            chart.range = range
+                        }
+                    })
+                    assert.deepEqual(result, { reads: 0, offset: 38 })
+                    await checkSma(page)
+                })
+
                 await t.test('updates the current candle and indicator', async () => {
                     const pixels = await page.evaluate(() => window.chartPixels())
                     await page.evaluate(async () => {

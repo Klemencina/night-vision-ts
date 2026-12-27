@@ -465,10 +465,22 @@ export default {
         let offset = 0
         let matches = 0
         let consistent = true
+        // Estimate how many main rows lie between overlay points.
+        const stride = Math.floor(mainTs.length / ts.length)
         while (i < mainTs.length && j < ts.length) {
             const mainTime = mainTs[i][0]
             const time = ts[j][0]
             if (mainTime < time) {
+                // Sorted timestamps make the jump safe even with irregular gaps.
+                // Landing on an equal timestamp keeps the last duplicate in play.
+                const probe = i + stride - 1
+                if (stride > 2 && probe < mainTs.length) {
+                    const candidate = mainTs[probe]?.[0]
+                    if (Number.isFinite(candidate) && candidate >= mainTime && candidate <= time) {
+                        i = probe
+                        continue
+                    }
+                }
                 i++
             } else if (time < mainTime) {
                 j++
