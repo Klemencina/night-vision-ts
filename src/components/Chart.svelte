@@ -256,6 +256,18 @@
         updateCursorEvent({ x, y, gridId, mode, visible }, emit, true)
     }
 
+    // A new layout can put another price or time under a resting crosshair.
+    function syncCursor(refreshCursor, emit, previousWidth) {
+        // An empty chart has no axes to read.
+        if (cursor.scales && layout.main) cursor.yValues(layout)
+        if (refreshCursor) {
+            refreshSelection(refreshCursor.emit, refreshCursor.delay)
+        } else if (cursor.pointerX !== undefined && layout.main && layout.main.width !== previousWidth) {
+            // Wider price labels squeeze the candles sideways, like a range change.
+            refreshSelection(emit, props.config.QUANTIZE_AFTER)
+        }
+    }
+
     function update(opt = {}, emit = true) {
         if (disposed) return
         if (!opt || typeof opt !== 'object') opt = {}
@@ -307,8 +319,9 @@
             // update layout and remake grid without re-running fullUpdate (loadScripts).
             const remake = scan.panesChanged()
             if (remake) scan.updatePanesHash()
+            const previousWidth = layout?.main?.width
             layout = new Layout(chartProps, hub, meta)
-            if (refreshCursor) refreshSelection(refreshCursor.emit, refreshCursor.delay)
+            syncCursor(refreshCursor, emit, previousWidth)
             events.emit('update-pane', layout) // Update all panes
             events.emitSpec('botbar', 'update-bb', layout)
             if (remake) events.emit('remake-grid')

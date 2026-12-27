@@ -436,6 +436,240 @@ test('refreshes the legend after pointer leave without restoring the peer guide'
     await expectGuide(null)
 })
 
+async function createLabelChart(t, config = {}) {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 })
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    t.after(async () => {
+        await page.close()
+        assert.deepEqual(errors, [])
+    })
+    await page.goto(origin)
+    await page.waitForFunction(() => window.sampleRows)
+    await page.evaluate(async ({ config }) => {
+        const { NightVision } = await import('night-vision-ts')
+        const labels = {}
+        const fillText = CanvasRenderingContext2D.prototype.fillText
+        // Only the crosshair labels use this text color.
+        CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+            if (this.fillStyle === '#123456') labels[this.canvas.id] = text
+            return fillText.call(this, text, ...args)
+        }
+        const rows = window.sampleRows()
+        const line = (k, scale) => ({
+            type: 'Spline', data: rows.map(row => [row[0], row[4] * k]), settings: { scale, precision: 2 }
+        })
+        const settings = () => ({ scales: { A: {}, B: {} }, scaleTemplate: [['B'], ['A']] })
+        const chart = window.chart = new NightVision('chart', {
+            id: 'labels', width: 700, height: 400, config, colors: { textHL: '#123456' },
+            data: { panes: [
+                { overlays: [{ type: 'Candles', main: true, data: rows, settings: { precision: 2 } }, line(0.1, 'B')], settings: settings() },
+                { overlays: [line(3, 'A'), line(0.2, 'B')], settings: settings() }
+            ] }
+        })
+        await chart.setSeries(rows)
+        const events = []
+        for (const name of ['$chart-pre-update', '$cursor-update', '$chart-update']) {
+            chart.events.on(`test:${name}`, () => events.push(name))
+        }
+        // Scale prices in place and redraw without a data refresh.
+        const scalePrices = k => {
+            for (const pane of chart.hub.panes()) {
+                for (const overlay of pane.overlays) {
+                    for (const row of overlay.data) {
+                        for (let i = 1; i < Math.min(row.length, 5); i++) row[i] *= k
+                    }
+                }
+            }
+            chart.update()
+        }
+        const readLabels = () => {
+            const { cursor, layout } = chart
+            const grid = layout.grids[cursor.gridId]
+            const symexp = x => Math.sign(x) * (Math.exp(Math.abs(x)) - 1)
+            return Object.fromEntries([['left', 'B'], ['right', 'A']].map(([side, id]) => {
+                const scale = grid.scales[id]
+                const value = (cursor.y - scale.B) / scale.A
+                return [side, {
+                    drawn: labels[`labels-sb-canvas-${cursor.gridId}-${side}`],
+                    axis: (scale.scaleSpecs.log ? symexp(value) : value).toFixed(scale.prec)
+                }]
+            }))
+        }
+        window.labelTest = { events, scalePrices, readLabels, labels }
+    }, { config })
+    await page.waitForFunction(() =>
+        document.querySelectorAll('.nvjs-grid canvas').length > 0 &&
+        [...document.querySelectorAll('.nvjs-grid')].every(grid => grid.querySelector('canvas')?.style.touchAction === 'none'))
+    const hover = async (pane, x = 317) => {
+        const point = await page.evaluate(({ pane, x }) => {
+            const box = document.querySelectorAll('.nvjs-grid')[pane].getBoundingClientRect()
+            return [box.x + x, box.y + Math.floor(box.height / 2)]
+        }, { pane, x })
+        await page.mouse.move(...point)
+        await page.waitForFunction(pane => window.chart.cursor.visible && window.chart.cursor.gridId === pane &&
+            window.labelTest.labels[`labels-sb-canvas-${pane}-right`], pane)
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        return point
+    }
+    return { page, hover }
+}
+
+for (const pane of [0, 1]) {
+    test(`keeps the price labels of pane ${pane} on the axis when a redraw changes the scale`, async t => {
+        const { page, hover } = await createLabelChart(t)
+        await hover(pane)
+        const results = await page.evaluate(async () => {
+            const { chart, labelTest: { events, scalePrices, readLabels } } = window
+            const results = []
+            const redraw = async change => {
+                const before = readLabels()
+                events.length = 0
+                // The chart notifies synchronously, so the labels belong to the same frame.
+                const drawn = new Promise(resolve => {
+                    chart.events.on('frame:$chart-update', () => {
+                        chart.events.off('frame', '$chart-update')
+                        resolve(readLabels())
+                    })
+                })
+                change()
+                const after = await drawn
+                results.push({ before, after, events: [...events] })
+            }
+            await redraw(() => scalePrices(1.5))
+            await redraw(() => {
+                const { gridId } = chart.cursor
+                for (const scaleId of ['A', 'B']) {
+                    const { $hi, $lo } = chart.layout.grids[gridId].scales[scaleId]
+                    chart.events.emit('sidebar-transform', {
+                        gridId, scaleId, zoom: 0.5, auto: false, range: [$hi * 1.5, $lo], updateLayout: true
+                    })
+                }
+            })
+            await redraw(() => {
+                for (const pane of chart.data.panes) {
+                    for (const scale of Object.values(pane.settings.scales)) scale.log = true
+                }
+                chart.update()
+            })
+            return results
+        })
+        for (const { before, after, events } of results) {
+            for (const side of ['left', 'right']) {
+                assert.equal(after[side].drawn, after[side].axis)
+                assert.notEqual(after[side].drawn, before[side].drawn)
+            }
+            // The selected candle stays the same, so apps get no cursor event.
+            assert.deepEqual(events, ['$chart-pre-update', '$chart-update'])
+        }
+    })
+}
+
+test('selects the candle under a resting crosshair when wider price labels move the candles', async t => {
+    const { page, hover } = await createLabelChart(t)
+    await hover(0, 330)
+    const result = await page.evaluate(async () => {
+        const { chart, labelTest: { events, scalePrices, labels } } = window
+        const state = () => {
+            const { cursor, layout } = chart
+            const { width } = layout.main
+            const rows = chart.hub.mainOv.data
+            const pointed = layout.main.x2ti(cursor.pointerX)
+            const nearest = rows.reduce((a, b) => Math.abs(a[0] - pointed) <= Math.abs(b[0] - pointed) ? a : b)
+            return { width, x: cursor.x, candleX: layout.main.time2x(cursor.time), time: cursor.time,
+                nearest: nearest[0], row: cursor.values[0][0][0], label: labels['labels-botbar-canvas'] }
+        }
+        const before = state()
+        events.length = 0
+        scalePrices(1e9)
+        await new Promise(resolve => chart.events.on('frame:$chart-update', resolve))
+        return { before, after: state(), events }
+    })
+    assert.ok(result.after.width < result.before.width)
+    assert.equal(result.after.x, result.after.candleX)
+    assert.equal(result.after.time, result.after.nearest)
+    assert.equal(result.after.row, result.after.time)
+    assert.notEqual(result.after.time, result.before.time)
+    const clock = new Date(result.after.time).toISOString().slice(11, 16)
+    assert.ok(result.after.label.endsWith(clock), `${result.after.label} should show ${clock}`)
+    assert.deepEqual(result.events, ['$chart-pre-update', '$cursor-update', '$chart-update'])
+})
+
+test('a redraw keeps a locked, hidden or delayed cursor as it was', async t => {
+    const { page, hover } = await createLabelChart(t, { QUANTIZE_AFTER: 60000 })
+    await hover(0)
+    const result = await page.evaluate(async () => {
+        const { chart, labelTest: { events, scalePrices, readLabels } } = window
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const position = () => {
+            const { x, y, ti, time, visible } = chart.cursor
+            return { x, y, ti, time, visible }
+        }
+        const locked = [position()]
+        chart.events.emit('cursor-locked', true)
+        scalePrices(1.1)
+        await frame()
+        locked.push(position())
+        const lockedLabels = readLabels()
+        chart.events.emit('cursor-locked', false)
+
+        // The crosshair waits for the delay before it snaps to a candle.
+        events.length = 0
+        chart.range = chart.range.map(time => time + 90000)
+        await frame()
+        const silent = [...events]
+        const delayed = [position()]
+        scalePrices(1.1)
+        await frame()
+        delayed.push(position())
+        return { locked, lockedLabels, silent, delayed, events }
+    })
+    assert.deepEqual(result.locked[1], result.locked[0])
+    assert.equal(result.lockedLabels.right.drawn, result.lockedLabels.right.axis)
+    assert.deepEqual(result.silent, [])
+    assert.deepEqual(result.delayed[1], result.delayed[0])
+    assert.deepEqual(result.events, ['$chart-pre-update', '$chart-update'])
+
+    await page.mouse.move(980, 680)
+    await page.waitForFunction(() => window.chart.cursor.visible === false)
+    const hidden = await page.evaluate(async () => {
+        const { chart, labelTest: { events, scalePrices } } = window
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        await frame()
+        events.length = 0
+        const values = chart.cursor.values
+        scalePrices(1e9)
+        await frame()
+        return { events, scales: chart.cursor.scales ?? null, sameValues: chart.cursor.values === values }
+    })
+    assert.deepEqual(hidden, { events: ['$chart-pre-update', '$chart-update'], scales: null, sameValues: true })
+})
+
+test('shows new indicator values at a resting crosshair as soon as they are drawn', async t => {
+    const { page, hover } = await createLabelChart(t)
+    await hover(0)
+    const result = await page.evaluate(async () => {
+        const { chart, labelTest: { events } } = window
+        const [pane] = chart.hub.panes()
+        const data = chart.hub.mainOv.data.map(row => [row[0], row[4] * 2])
+        const expected = data.find(row => row[0] === chart.cursor.time)[1]
+        events.length = 0
+        // The worker sends results first and reports completion later.
+        chart.se.onOverlayData([{ uuid: pane.uuid, overlays: [
+            { uuid: 'result', prod: 'script', name: 'Result', type: 'Spline', data, settings: { precision: 2 }, props: {} }
+        ] }])
+        await new Promise(resolve => chart.events.on('frame:$chart-update', resolve))
+        const ovId = pane.overlays.findIndex(overlay => overlay.uuid === 'result')
+        const value = chart.cursor.getValue(0, ovId)?.[1]
+        await new Promise(resolve => setTimeout(resolve))
+        const legend = [...document.querySelectorAll('.nvjs-legend-line')].find(line => line.textContent.includes('Result'))
+        return { value, expected, legend: Number(legend?.querySelector('.nvjs-ll-value')?.textContent), events }
+    })
+    assert.equal(result.value, result.expected)
+    assert.equal(result.legend, result.expected)
+    assert.deepEqual(result.events, ['$chart-pre-update', '$chart-update'])
+})
+
 for (const format of ['esm', 'umd']) {
     for (const indexBased of [false, true]) {
         test(
