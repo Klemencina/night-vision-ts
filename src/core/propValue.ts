@@ -2,73 +2,83 @@
 
 import type { PropMeta } from './navy/parserInd'
 
-const isNumeric = (value: string) => value.trim() !== '' && Number.isFinite(Number(value))
-const isBoolean = (value: string) => value.trim() === 'true' || value.trim() === 'false'
-const isColor = (value: unknown) => typeof value === 'string' && CSS.supports('color', value.trim())
+const isNumeric = (text: string) => text.trim() !== '' && Number.isFinite(Number(text))
+const isBoolean = (text: string) => /^\s*(true|false)\s*$/.test(text)
+const isMissing = (value: unknown) => value === undefined || value === null
+const kindOf = (value: unknown) => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
 
-// Kinds of value a prop accepts. "14" next to 14 is a number, not text.
-function kindsOf(samples: unknown[]): Set<string> {
-    const known = samples.filter(value => value !== undefined && value !== null)
-    const types = new Set(known.map(value => typeof value))
-    return new Set(known.map(value => {
-        if (typeof value === 'string') {
-            if (types.has('number') && isNumeric(value)) return 'number'
-            if (types.has('boolean') && isBoolean(value)) return 'boolean'
-        }
-        return Array.isArray(value) ? 'array' : typeof value
-    }))
+let canvas: CanvasRenderingContext2D | null | undefined
+
+// The canvas ignores a colour it cannot draw, and keeps the previous one.
+function isColor(value: unknown): boolean {
+    canvas ??= document.createElement('canvas').getContext('2d')
+    if (!canvas || typeof value !== 'string') return false
+    const [first, second] = ['#000000', '#ffffff'].map(previous => {
+        canvas!.fillStyle = previous
+        canvas!.fillStyle = value
+        return canvas!.fillStyle
+    })
+    return first === second
 }
 
-function parseScalar(text: string, kinds: Set<string>): unknown {
+// Kinds of value the examples allow. "14" next to 14 is a number, not text.
+function kindsOf(examples: unknown[]): Set<string> {
+    const kinds = new Set(examples.map(kindOf))
+    return new Set(examples.map(value =>
+        typeof value !== 'string' ? kindOf(value) :
+            kinds.has('number') && isNumeric(value) ? 'number' :
+                kinds.has('boolean') && isBoolean(value) ? 'boolean' : 'string'))
+}
+
+function parseText(text: string, kinds: Set<string>): unknown {
     if (kinds.has('number') && isNumeric(text)) return Number(text)
     if (kinds.has('boolean') && isBoolean(text)) return text.trim() === 'true'
-    return kinds.has('string') ? text : undefined
+    if (kinds.has('string')) return text
 }
 
-// Split at commas outside brackets, so rgb(1, 2, 3) stays one item
-function splitList(text: string): string[] | undefined {
-    const items = ['']
-    let depth = 0
-    for (const char of text) {
-        if (char === '(') depth++
-        if (char === ')' && --depth < 0) return
-        if (char === ',' && !depth) items.push('')
-        else items[items.length - 1] += char
-    }
-    return depth ? undefined : items.map(item => item.trim())
-}
-
-function parseJson(text: string): unknown {
-    try {
-        return JSON.parse(text)
-    } catch {
-        return undefined
-    }
-}
-
-function parseList(text: string, samples: unknown[]): unknown[] | undefined {
-    const input = text.trim()
-    const items = input.startsWith('[') ? parseJson(input) : splitList(input)
-    if (!Array.isArray(items)) return
-    // Without an example item, take the type from the text
-    const kinds = samples.length ? kindsOf(samples) : new Set(['number', 'boolean', 'string'])
-    const colors = samples.length > 0 && samples.every(item => /^\s*(#|rgb|hsl)/i.test(String(item)) && isColor(item))
-    const list = items.map(item => {
-        if (typeof item !== 'string') return [...kindsOf([item])].every(kind => kinds.has(kind)) ? item : undefined
-        return item.trim() && (!colors || isColor(item)) ? parseScalar(item, kinds) : undefined
+// JSON turns NaN and Infinity into null and drops the sign of -0
+function survivesJson(value: unknown): boolean {
+    let survives = value !== undefined
+    JSON.stringify(value, (_, item) => {
+        if (typeof item === 'number' && (!Number.isFinite(item) || Object.is(item, -0))) survives = false
+        return item
     })
-    return list.some(item => item === undefined || item === null) ? undefined : list
+    return survives
+}
+
+function parseJsonList(text: string): unknown[] | undefined {
+    try {
+        const value = JSON.parse(text)
+        if (Array.isArray(value)) return value
+    } catch { /* Not JSON */ }
+}
+
+function parseList(text: string, examples: unknown[]): unknown[] | undefined {
+    const json = text.trim().startsWith('[')
+    // Commas inside brackets belong to an item, as in rgb(1, 2, 3)
+    const items = json ? parseJsonList(text) : text.split(/,(?![^(]*\))/).map(item => item.trim())
+    if (!items) return
+    if (!json && items.some(item => !item || /^[^(]*\)|\([^)]*$/.test(item as string))) return
+    // JSON already states the types. Plain text without an example has to imply them.
+    if (json && !examples.length) return items
+    const kinds = examples.length ? kindsOf(examples) : new Set(['number', 'boolean', 'string'])
+    const colors = examples.length > 0 && examples.every(isColor)
+    const list = items.map(item => typeof item === 'string' ? parseText(item, kinds) :
+        kinds.has(kindOf(item)) ? item : undefined)
+    if (list.every(item => item !== undefined && (!colors || isColor(item)))) return list
 }
 
 /** Text for an input field. Lists parse back to the same value. */
 export function formatProp(value: unknown): unknown {
     if (!value || typeof value !== 'object') return value
     const json = JSON.stringify(value)
-    if (Array.isArray(value)) {
-        const text = value.join(',')
-        if (JSON.stringify(parseList(text, value)) === json) return text
-    }
-    return json
+    const text = String(value)
+    return Array.isArray(value) && JSON.stringify(parseList(text, value)) === json ? text : json
+}
+
+/** True when both values show the same text, so an edit had no effect. */
+export function sameProp(old: unknown, value: unknown): boolean {
+    return !isMissing(old) && String(formatProp(old)) === String(formatProp(value))
 }
 
 /**
@@ -76,22 +86,27 @@ export function formatProp(value: unknown): unknown {
  * Returns undefined for input which does not fit. The old value stays then.
  */
 export function parseProp(input: unknown, current: unknown, meta: PropMeta): unknown {
-    if (typeof input === 'number' && !Number.isFinite(input)) return
-    const def = meta.def
-    if (current && typeof current === 'object' && !Array.isArray(current)) return
+    const value = parseInput(input, current, meta)
+    return survivesJson(value) ? value : undefined
+}
+
+function parseInput(input: unknown, current: unknown, { type, def }: PropMeta): unknown {
+    // A declared type can be a union, such as string|boolean
+    const declared = type.toLowerCase().split('|').map(name => name.trim().replace('integer', 'number'))
     // Defaults arrive as source text, which can be cut off at a comma
-    if (Array.isArray(current) || meta.type.toLowerCase() === 'array' ||
-        (current === undefined || current === null) && /^\[\s*(["'`\d.\-\]]|$)/.test(String(def))) {
-        const list = Array.isArray(current) ? current : parseJson(String(def))
-        return typeof input === 'string' ? parseList(input, Array.isArray(list) ? list : []) : undefined
+    if (Array.isArray(current) || type.toLowerCase() === 'array' ||
+        isMissing(current) && /^\[\s*(["'`\d.\-\]]|$)/.test(String(def))) {
+        const examples = Array.isArray(current) && current.length ? current : parseJsonList(String(def)) || []
+        return typeof input === 'string' ? parseList(input, examples) : undefined
     }
+    if (current && typeof current === 'object') return
     if (typeof input !== 'string') return input
-    if (/^colou?r$/i.test(meta.type)) {
-        return isColor(input) || !isColor(current ?? def) ? input.trim() : undefined
-    }
-    const kinds = kindsOf([current, def])
-    // Undeclared types arrive as "string", so only a union permits text explicitly
-    if (!kinds.size || /string/.test(meta.type) && meta.type.includes('|')) kinds.add('string')
+    if (/^colou?r$/i.test(type)) return isColor(input) ? input.trim() : undefined
+
+    const examples = [current, def].filter(value => !isMissing(value))
+    // Undeclared types arrive as "string", so examples outrank a single type
+    const kinds = new Set([...kindsOf(examples), ...(examples.length && declared.length < 2 ? [] : declared)])
+    if (!['number', 'boolean', 'string'].some(kind => kinds.has(kind))) kinds.add('string')
     if (!input.trim() && kinds.has('number')) return
-    return parseScalar(input, kinds)
+    return parseText(input, kinds)
 }

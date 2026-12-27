@@ -2404,9 +2404,19 @@ test('settings window values survive theme changes and full recalculations', { t
         await page.evaluate(() => window.settled())
         assert.deepEqual(await stored(), [changed, changed])
         await show()
-        await field('colors').fill('#0000f,#00ff00')
+        for (const bad of ['#0000f,#00ff00', 'inherit', 'var(--missing),red', '[1e999]']) {
+            await field('colors').fill(bad)
+            await press('Apply')
+            assert.deepEqual(await stored(), [changed, changed], bad)
+            await show()
+        }
+        await field('colors').fill('red,blue')
         await press('Apply')
-        assert.deepEqual(await stored(), [changed, changed])
+        await show()
+        await field('colors').fill('#0000f,blue')
+        await press('Apply')
+        assert.deepEqual(await stored(), [['red', 'blue'], ['red', 'blue']])
+        await page.evaluate(() => window.chart.exportState())
         // The default is a list too, although its metadata is source text.
         await page.evaluate(() => window.chart.data = { panes: [{
             overlays: window.chart.data.panes[0].overlays.filter(ov => !ov.prod), scripts: [{ type: 'Ribbon' }]

@@ -6,7 +6,7 @@
     import DataHub from '../core/dataHub'
     import Scripts from '../core/scripts'
     import SeClient from '../core/se/seClient'
-    import { formatProp, parseProp } from '../core/propValue'
+    import { formatProp, parseProp, sameProp } from '../core/propValue'
 
     let { props, overlay = null, paneId = null, onClose } = $props()
     let chartId = untrack(() => props.id)
@@ -138,8 +138,7 @@
             const current = nextProps[name] ?? (shown[name] === def ? undefined : shown[name])
             const value = parseProp(edits[name], current, meta)
             if (value === undefined) continue
-            const text = String(formatProp(value))
-            if ([shown[name], nextProps[name]].some(old => String(formatProp(old)) === text)) continue
+            if (sameProp(shown[name], value) || sameProp(nextProps[name], value)) continue
             changed = true
             nextProps[name] = value
             // Other names would hide later changes made by the app
