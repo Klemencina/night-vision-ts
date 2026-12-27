@@ -24,12 +24,14 @@ interface PendingTask {
 }
 
 interface Message {
+    revision?: number
     type: string
     id: string
     data: unknown
 }
 
 class WebWork {
+    revision = 0
     chart: unknown
     tasks: { [id: string]: PendingTask }
     onevent: (e: MessageEvent) => void
@@ -44,6 +46,7 @@ class WebWork {
     }
 
     start(): void {
+        this.revision++
         this.dispose(new DOMException('Worker restarted', 'AbortError'))
         const worker = this.worker = new ScriptWorker()
         worker.onmessage = e => {
@@ -68,6 +71,12 @@ class WebWork {
     send(msg: Message, txKeys?: string[]): void {
         if (!this.worker) {
             throw new Error(`Worker is not running; cannot execute "${msg.type}"`)
+        }
+        msg.revision = ++this.revision
+        if (msg.type === 'edit-scripts') {
+            const { history } = msg.data as { history: { values: Float64Array } }
+            this.worker.postMessage(unwrapProxy(msg), [history.values.buffer])
+            return
         }
         if (msg.type === 'upload-data' && !txKeys) {
             const data = msg.data as { dss?: { ohlcv?: unknown } }

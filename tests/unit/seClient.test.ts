@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { matchesRows } from '../../src/core/se/rowTransfer'
 import SeClients, { SeClient } from '../../src/core/se/seClient'
 import DataHub, { Overlay } from '../../src/core/dataHub'
 import Events from '../../src/core/events'
@@ -173,5 +174,120 @@ describe('script overlay reconciliation', () => {
         expect(pane.overlays.map(ov => ov.prod)).toEqual(['b', 'a'])
         expect(pane.overlays.map(ov => ov.data)).toEqual([[[0, 3]], [[0, 4]]])
         expect(calcSubset).toHaveBeenCalledOnce()
+    })
+})
+
+describe('selective indicator edits', () => {
+    function setup() {
+        const main = { uuid: 'candles', data: [[0, 1], [60, 2], [120, 3]] }
+        const scripts = ['a', 'b'].map(uuid => ({ uuid, type: 'SMA', props: { length: 2 }, settings: {} }))
+        const panes = [{ uuid: 'pane', scripts }, { uuid: 'second', scripts: [] as typeof scripts }]
+        let rows: number[][] = []
+        const ww = {
+            revision: 0, onevent: vi.fn(),
+            exec: vi.fn(async (type: string, data: any) => {
+                ww.revision++
+                if (type === 'upload-data' || type === 'update-data') {
+                    rows = structuredClone(main.data)
+                    return { editable: true }
+                }
+                if (type === 'edit-scripts') return { applied: matchesRows(rows, data.history) }
+                return {}
+            })
+        }
+        const scriptHub = { iScripts: { SMA: { propsMeta: [{ name: 'length', type: 'integer', def: 10 }] } } }
+        const client = new SeClient('edits', { ww, scriptHub, update: vi.fn() })
+        client.setRefs({ mainOv: main, panes: () => panes, allOverlays: () => [] }, { tf: 60 })
+        return { client, ww, panes, main, scripts }
+    }
+
+    it('allows only one level of plain saved indicator options with lossless JSON values', async () => {
+        const { client, ww, scripts } = setup()
+        const saved = { length: 2, colors: ['red', 'blue'] }
+        scripts[0].settings = { indicatorProps: saved }
+        await client.uploadAndExec()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['a', 'b'] }))
+
+        const custom = Object.defineProperty({}, 'toJSON', { value: () => saved })
+        for (const settings of [
+            { other: saved }, { indicatorProps: { nested: saved } }, { indicatorProps: [saved] },
+            { indicatorProps: { colors: [saved] } }, { indicatorProps: custom },
+            ...[-0, NaN, Infinity, -Infinity].map(length => ({ indicatorProps: { length } }))
+        ]) {
+            scripts[0].settings = settings
+            await client.uploadAndExec()
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        }
+    })
+
+    it('requires a fresh run both entering and leaving an unsafe lookback', async () => {
+        const { client, ww, scripts } = setup()
+        await client.uploadAndExec()
+        for (const length of ['9', '12.5', 1.5, 0, -1, null, false, true, 4, Number.MAX_SAFE_INTEGER]) {
+            Object.assign(scripts[0].props, { length })
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+            scripts[0].props.length = 2
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        }
+    })
+
+    it('matches duplicate types by UUID, pane and definition and checks every historical value', async () => {
+        const { client, ww, scripts, panes, main } = setup()
+        await client.uploadAndExec()
+        scripts.reverse()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['b', 'a'] }))
+        panes[1].scripts.push(scripts.pop()!)
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['b'] }))
+        main.data[1][1]++
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        await client.uploadAndExec()
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+    })
+
+    it('advances the base only after successful ticks and checks initialization precision on edits', async () => {
+        const { client, ww, main } = setup()
+        await client.uploadAndExec()
+        main.data[2][1] = 4
+        await client.updateData()
+        main.data.push([300, 5])
+        await client.updateData()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('edit-scripts', expect.objectContaining({ keep: ['a', 'b'] }))
+
+        main.data.at(-1)![1] = 5.25
+        await client.updateData()
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+
+        ww.exec.mockRejectedValueOnce(new Error('tick failed'))
+        await expect(client.updateData()).rejects.toThrow('tick failed')
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+    })
+
+    it('requires a new upload after failure, intervening commands or ambiguous scripts', async () => {
+        const { client, ww, scripts } = setup()
+        await client.uploadAndExec()
+        ww.exec.mockRejectedValueOnce(new Error('failed script'))
+        await expect(client.uploadAndExec(true)).rejects.toThrow('failed script')
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        const pending = client.uploadAndExec(true)
+        await client.updateData()
+        await pending
+        await client.uploadAndExec(true)
+        expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        for (const patch of [{ uuid: 'a' }, { uuid: '' }, { uuid: 'b', type: 'Custom' }]) {
+            Object.assign(scripts[1], patch)
+            await client.uploadAndExec(true)
+            expect(ww.exec).toHaveBeenLastCalledWith('exec-all-scripts', expect.anything())
+        }
     })
 })

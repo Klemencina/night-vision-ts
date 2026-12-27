@@ -853,7 +853,7 @@ describe('pane and overlay API queue', () => {
             expect(pane.uuid).toBe(paneId)
             expect(pane.overlays![0].uuid).toBe(overlayId)
             expect(pane.overlays![0].name).toBe('survives')
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false, edit: true })
         } finally { ready(); chart.destroy() }
     })
 
@@ -875,7 +875,7 @@ describe('pane and overlay API queue', () => {
             expect(overlay.props).toMatchObject({ color: 'blue', lineWidth: 2 })
             expect(overlay.data).toEqual(data)
             expect(overlay.data).not.toBe(data)
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: true })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: true, edit: true })
             await chart.removeOverlay(0, id)
             expect(chart.hub.mainOv!.type).toBe('Candles')
         } finally { chart.destroy() }
@@ -1003,7 +1003,7 @@ describe('pane and overlay API queue', () => {
             await chart.removeIndicator(0, first)
             await chart.updateIndicator(0, second, { props: { length: 7 } })
             expect(chart.data.panes![0].scripts![0]).toMatchObject({ uuid: second, props: { length: 7 } })
-            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false })
+            expect(controller.fullUpdate).toHaveBeenLastCalledWith({ resetRange: false, edit: true })
         } finally { chart.destroy() }
     })
 

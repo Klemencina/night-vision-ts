@@ -84,6 +84,8 @@ class Scripts {
         this.parse()
 
         await this.ww.exec('upload-scripts', {
+            // Custom sources can replace a built-in under the same name.
+            builtinsOnly: srcs.length === 0,
             prefabs: Object.keys(this.prefabs).reduce((a: any, k) => {
                 a[k] = {
                     name: this.prefabs[k].name,

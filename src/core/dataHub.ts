@@ -188,7 +188,7 @@ class DataHub {
     }
 
     // Load indicator scripts
-    async loadScripts(exec: boolean = false): Promise<void> {
+    async loadScripts(exec: boolean = false, edit = false): Promise<void> {
         for (var pane of this.data.panes || []) {
             var scriptId = 0
             pane.scripts = pane.scripts || []
@@ -199,7 +199,7 @@ class DataHub {
                 s.uuid = s.uuid || Utils.uuid3()
             }
         }
-        if (exec) await this.se.uploadAndExec()
+        if (exec) await this.se.uploadAndExec(edit)
     }
 
     // Detect the main chart, define offcharts

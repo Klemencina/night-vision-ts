@@ -1909,7 +1909,9 @@ async function openChartPage(t, deviceScaleFactor = 1) {
 }
 
 test('draws queued candles on the next frame by default', t => checkCandleFrames(t))
+
 test('draws queued candles on the next frame when deferral is disabled', t => checkCandleFrames(t, false))
+
 test('defers only superseded candle frames while a worker reply is pending', t => checkCandleFrames(t, true))
 
 async function checkCandleFrames(t, defer) {
@@ -3368,4 +3370,419 @@ test('a grid without height waits for its size and then draws and takes input', 
     const box = await page.locator('#empty .nvjs-grid canvas').first().boundingBox()
     await page.mouse.move(box.x + 200, box.y + 80)
     await page.waitForFunction(() => window.chart.cursor.pointerX > 190)
+})
+
+test('indicator edits transfer only changed rows and keep other scripts live', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const first = chart.hub.panes()[0].scripts[0].uuid
+        const output = id => chart.hub.allOverlays().find(ov => ov.prod === id)
+        const original = output(first)
+        const rows = original.data
+        const uuid = original.uuid
+        const transfers = []
+        const receive = chart.ww.onmessage.bind(chart.ww)
+        chart.ww.onmessage = event => {
+            const { type, data } = event.data
+            if (type === 'overlay-data') {
+                transfers.push(data.flatMap(p => p.overlays).map(ov => ov.data !== null))
+            }
+            receive(event)
+        }
+        const second = await chart.addIndicator(0, { type: 'SMA', props: { length: 10 } })
+        const overlay = await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const last = chart.hub.mainOv.data.at(-1)
+        await Promise.all([
+            chart.updateIndicator(0, second, { props: { color: '#123456' } }),
+            chart.updateIndicator(0, second, { props: { length: 3 } }),
+            chart.updateCandle([last[0], 101, 135, 95, 120, 4000])
+        ])
+        const same = output(first).data === rows && output(first).uuid === uuid
+        const actual = [output(first).data.at(-1)[1], output(second).data.at(-1)[1]]
+        const expected = [5, 3].map(n =>
+            chart.hub.mainOv.data.slice(-n).reduce((sum, row) => sum + row[4], 0) / n)
+        const color = output(second).props.color
+        await chart.removeOverlay(0, overlay)
+        const kept = output(second).data
+        await chart.removeIndicator(0, first)
+        await chart.updateCandle([last[0] + 60000, 101, 135, 95, 121, 4000])
+        const live = kept === output(second).data && kept.length === 81 && !output(first)
+        await chart.removeIndicator(0, second)
+        await chart.updateCandle([last[0] + 120000, 101, 135, 95, 122, 4000])
+        const restored = await chart.addIndicator(0, { type: 'SMA', props: { length: 3 } })
+        const value = output(restored).data.at(-1)[1]
+        chart.destroy()
+        return { transfers, same, actual, expected, color, live, value }
+    })
+    assert.deepEqual(result.transfers, [
+        [false, true], [false, false], [false, true], [false, true],
+        [false, false], [false], [], [true]
+    ])
+    assert.equal(result.same, true)
+    assert.deepEqual(result.actual, result.expected)
+    assert.equal(result.color, '#123456')
+    assert.equal(result.live, true)
+    assert.equal(result.value, 121)
+})
+
+test('a custom script overriding a built-in always recalculates and recovers after failure', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            scripts: [{ code: `
+                // Navy ~ 0.2-lite
+                [INDICATOR name=SMA, version=1.0.0]
+                [UPDATE]
+                if ($props.fail) throw new Error('test failure')
+                Spline(close[0] * 2)
+            ` }],
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: window.sampleRows() }],
+                scripts: [{ type: 'SMA' }]
+            }] }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        const previous = chart.hub.allOverlays().find(ov => ov.prod).data
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const replaced = previous !== chart.hub.allOverlays().find(ov => ov.prod).data
+        const failure = await chart.updateIndicator(0, 0, { props: { fail: true } })
+            .catch(error => error.message)
+        await chart.updateIndicator(0, 0, { props: { fail: false } })
+        const value = chart.hub.allOverlays().find(ov => ov.prod).data.at(-1)[1]
+        const expected = chart.hub.mainOv.data.at(-1)[4] * 2
+        chart.destroy()
+        return { replaced, failure, value, expected }
+    })
+    assert.equal(result.replaced, true)
+    assert.equal(result.failure, 'test failure')
+    assert.equal(result.value, result.expected)
+})
+
+test('destroy rejects an in-flight selective run and the next queued edit', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const outcome = await page.evaluate(async () => {
+        const chart = window.chart
+        const exec = chart.ww.exec.bind(chart.ww)
+        let command
+        chart.ww.exec = (type, data) => {
+            command = type
+            const sent = exec(type, data)
+            chart.destroy()
+            return sent
+        }
+        const edits = [6, 7].map(length =>
+            chart.updateIndicator(0, 0, { props: { length } }).catch(error => error.name))
+        const errors = await Promise.all(edits)
+        return { command, errors }
+    })
+    assert.deepEqual(outcome, { command: 'edit-scripts', errors: ['AbortError', 'AbortError'] })
+})
+
+test('a tick sent during a selective run reaches both the new and retained environments', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const rows = window.sampleRows(10000)
+        await chart.setSeries(rows)
+        const exec = chart.ww.exec.bind(chart.ww)
+        let tick
+        chart.ww.exec = (type, data) => {
+            const sent = exec(type, data)
+            if (type === 'edit-scripts') {
+                chart.hub.mainOv.data.at(-1)[4] += 10
+                tick = chart.se.updateData()
+            }
+            return sent
+        }
+        await chart.addIndicator(0, { type: 'SMA', props: { length: 3 } })
+        await tick
+        const actual = chart.hub.allOverlays().filter(ov => ov.prod).map(ov => ov.data.at(-1)[1])
+        const expected = [5, 3].map(n =>
+            chart.hub.mainOv.data.slice(-n).reduce((sum, row) => sum + row[4], 0) / n)
+        chart.destroy()
+        return { sent: !!tick, actual, expected }
+    })
+    assert.equal(result.sent, true)
+    assert.deepEqual(result.actual, result.expected)
+})
+
+test('post-tick edits match a full run through repeated revisions, gaps and precision changes', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const data = window.sampleRows(140)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data }],
+                scripts: ['SMA', 'EMA', 'VWMA', 'Stoch', 'SAR', 'Ichimoku'].map(type => ({ type }))
+            }] }
+        })
+        await Promise.resolve()
+        await chart.comp.getChart().whenReady()
+        const outputs = () => chart.hub.allOverlays().filter(o => o.prod)
+        const capture = () => outputs().map(o => [o.name, o.settings.precision, o.data])
+        const kept = outputs()[1].data
+        let time = data.at(-1)[0]
+        for (let i = 0; i < 50; i++) {
+            if (i % 5 === 0) time += i === 25 ? 900000 : 60000
+            await chart.updateCandle([time, 110, 150 + i, 80 - i, 99 + i, 4000 + i])
+            if (i === 17) await chart.updateIndicator(0, 0, { props: { length: 40 } })
+        }
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const same = kept === outputs()[1].data
+        const live = structuredClone(capture())
+        await chart.se.uploadAndExec()
+        const full = structuredClone(capture())
+        await chart.updateCandle([time, 110, 200, 30, 147.125, 5000])
+        await chart.updateIndicator(0, 0, { props: { length: 8 } })
+        const precision = outputs()[1].settings.precision
+        chart.destroy()
+        return { same, live, full, precision }
+    })
+    assert.equal(result.same, true)
+    assert.deepEqual(result.live, result.full)
+    assert.equal(result.precision, 3)
+})
+
+test('the worker refuses stale revisions and changed history before reusing a script', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        // Bypass the client counter so only the worker knows its state changed.
+        chart.ww.worker.postMessage({
+            type: 'send-meta-info', id: 'outside', data: { tf: 300000, range: [...chart.range] }
+        })
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const rows = chart.hub.mainOv.data
+        rows[20][4]++
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const actual = window.indicator().data[20][1]
+        const expected = rows.slice(16, 21).reduce((sum, row) => sum + row[4], 0) / 5
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        chart.destroy()
+        return { commands, actual, expected }
+    })
+    const retry = ['edit-scripts', 'upload-data', 'exec-all-scripts']
+    assert.deepEqual(result.commands, [...retry, ...retry, 'edit-scripts'])
+    assert.equal(result.actual, result.expected)
+})
+
+for (const change of ['hidden pane', 'filtered overlay', 'copied array']) {
+    test(`rebuilds indicator rows after ticks with a ${change}`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(() => window.createChart())
+        await waitForChart(page)
+        const result = await page.evaluate(async change => {
+            const chart = window.chart
+            await chart.addPane()
+            const id = await chart.addIndicator(1, { type: 'RSI' })
+            const output = () => chart.hub.allOverlays().find(ov => ov.prod === id)
+            const panes = chart.data.panes
+            const pane = panes[1]
+            if (change === 'hidden pane') {
+                panes.pop()
+                chart.update('layout')
+            } else if (change === 'filtered overlay') {
+                pane.overlays = pane.overlays.filter(ov => !ov.prod)
+            } else {
+                output().data = output().data.slice()
+            }
+            const ticks = window.sampleRows(86).slice(80)
+            for (const tick of ticks.slice(0, 5)) await chart.updateCandle(tick)
+            if (change === 'hidden pane') panes.push(pane)
+            await chart.addOverlay(0, { type: 'Spline', data: [] })
+            const length = output().data.length
+            await chart.updateCandle(ticks[5])
+            const live = structuredClone(output().data)
+            await chart.se.uploadAndExec()
+            const full = output().data
+            chart.destroy()
+            return { length, live, full }
+        }, change)
+        assert.equal(result.length, 85)
+        assert.equal(result.live.length, 86)
+        assert.deepEqual(result.live, result.full)
+    })
+}
+
+test('selective edits respect execOrder within each pane', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const first = chart.data.panes[0].scripts[0].uuid
+        const add = (pane, execOrder) => chart.addIndicator(pane, { type: 'SMA', settings: { execOrder } })
+        const second = await add(0, 3)
+        await chart.addPane()
+        const third = await add(1, 4)
+        const fourth = await add(1, 2)
+        const rows = chart.hub.allOverlays().find(ov => ov.prod === fourth).data
+        await chart.updateIndicator(0, first, { settings: { execOrder: 5 } })
+        const order = chart.data.panes.map(p => p.overlays.filter(o => o.prod).map(o => o.prod))
+        const retained = chart.hub.allOverlays().find(ov => ov.prod === fourth).data === rows
+        chart.destroy()
+        return { order, expected: [[second, first], [fourth, third]], retained }
+    })
+    assert.deepEqual(result.order, result.expected)
+    assert.equal(result.retained, true)
+})
+
+test('restored indicator settings allow selective edits and invalidate only their own script', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const second = await chart.addIndicator(0, { type: 'RSI' })
+        const state = await chart.exportState()
+        state.panes[0].scripts[0].settings.indicatorProps = { length: 5 }
+        await chart.importState(JSON.parse(JSON.stringify(state)))
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push([type, data.keep])
+            return exec(type, data)
+        }
+        const first = chart.data.panes[0].scripts[0].uuid
+        const ticks = window.sampleRows(82)
+        await chart.updateCandle(ticks[80])
+        const pane = await chart.addPane()
+        await chart.removePane(pane)
+        await chart.updateIndicator(0, first, { settings: { indicatorProps: { length: 9 } } })
+        await chart.updateCandle(ticks[81])
+        const snapshot = () => structuredClone(chart.hub.allOverlays().filter(o => o.prod)
+            .map(o => [o.name, o.props, o.settings, o.data]))
+        const live = snapshot()
+        chart.ww.exec = exec
+        await chart.se.uploadAndExec()
+        const full = snapshot()
+        chart.destroy()
+        return { first, second, commands, live, full }
+    })
+    const both = [result.first, result.second]
+    assert.deepEqual(result.commands, [
+        ['update-data', undefined], ['edit-scripts', both], ['edit-scripts', both],
+        ['edit-scripts', [result.second]], ['update-data', undefined]
+    ])
+    assert.deepEqual(result.live, result.full)
+})
+
+test('indicator edits preserve lookback errors and refresh the worker dataset size', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const rows = window.sampleRows(360)
+        const chart = new NightVision('chart', {
+            width: 900, height: 500,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: rows.slice(0, 100) }],
+                scripts: [{ type: 'MOM', props: { length: 9 } }, { type: 'ATR' }]
+            }] }
+        })
+        await chart.exportState()
+        const exec = chart.ww.exec.bind(chart.ww)
+        const commands = []
+        chart.ww.exec = (type, data) => {
+            if (type !== 'update-data') commands.push(type)
+            return exec(type, data)
+        }
+        for (const row of rows.slice(100)) await chart.updateCandle(row)
+        const edit = length => chart.updateIndicator(0, 0, { props: { length } })
+        await edit(50)
+        const size = chart.se.state.data_size
+        const failure = await edit(12.5).catch(error => error.name)
+        await edit('9')
+        await edit('100')
+        const momentum = chart.hub.allOverlays().find(o => o.prod).data.at(-1)[1]
+        await edit(10)
+        await edit(12)
+        chart.destroy()
+        return { commands, size, failure, momentum }
+    })
+    assert.equal(result.size, 0.02)
+    assert.equal(result.failure, 'RangeError')
+    assert.equal(result.momentum, 100)
+    assert.deepEqual(result.commands, [
+        'edit-scripts', ...Array(4).fill(['upload-data', 'exec-all-scripts']).flat(), 'edit-scripts'
+    ])
+})
+
+test('fractional multipliers stay selective while untyped Stoch periods require integers', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const bb = await chart.addIndicator(0, { type: 'BB' })
+        const stoch = await chart.addIndicator(0, { type: 'Stoch' })
+        const commands = []
+        const exec = chart.ww.exec.bind(chart.ww)
+        chart.ww.exec = (type, data) => {
+            commands.push(type)
+            return exec(type, data)
+        }
+        await chart.updateIndicator(0, bb, { props: { stddev: 1.75 } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: '9' } })
+        await chart.updateIndicator(0, stoch, { props: { paramK: 9 } })
+        await chart.updateIndicator(0, bb, { props: { stddev: 2.5 } })
+        chart.destroy()
+        return commands
+    })
+    assert.deepEqual(result, [
+        'edit-scripts', 'upload-data', 'exec-all-scripts', 'upload-data', 'exec-all-scripts', 'edit-scripts'
+    ])
+})
+
+test('edits recalculate rows written by a removed custom overlay', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart())
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const settle = async () => {
+            await chart._scriptsReady
+            await chart.exportState()
+            for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+        }
+        const first = () => chart.hub.allOverlays().find(ov => ov.prod).data[20][1]
+        const expected = first()
+        chart.scripts = [{ code: `// Navy ~ 0.2-lite
+[OVERLAY name=RowMarker, ctx=Canvas, version=1.0.0]
+draw(ctx) {
+    for (const ov of $core.hub.allOverlays()) if (ov.prod && ov.data[20]) ov.data[20][1] = -55
+}` }]
+        await settle()
+        await chart.addOverlay(0, { type: 'RowMarker', data: [] })
+        await settle()
+        const written = first()
+        chart.scripts = []
+        await settle()
+        await chart.addIndicator(0, { type: 'RSI' })
+        await settle()
+        const edited = first()
+        chart.destroy()
+        return { expected, written, edited }
+    })
+    assert.equal(result.written, -55)
+    assert.equal(result.edited, result.expected)
 })

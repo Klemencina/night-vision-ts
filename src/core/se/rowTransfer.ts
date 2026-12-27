@@ -5,10 +5,10 @@ interface PackedRows {
     values: Float64Array<ArrayBuffer>
 }
 
-export function packRows(rows: unknown): PackedRows | null {
+export function packRows(rows: unknown, minimum = 1024): PackedRows | null {
     // Small updates are cheaper to clone. The common formats run from a
     // timestamp and a single value to six-column OHLCV history.
-    if (!Array.isArray(rows) || rows.length < 1024 || !Array.isArray(rows[0])) return null
+    if (!Array.isArray(rows) || rows.length < minimum || !Array.isArray(rows[0])) return null
     const width = rows[0].length
     if (width < 2 || width > 6) return null
     const values = new Float64Array(rows.length * width)
@@ -34,4 +34,18 @@ export function unpackRows({ width, values }: PackedRows): number[][] {
         rows[i] = row
     }
     return rows
+}
+
+// Compare with the worker's own history. No hash collisions or persistent
+// client copy, even when a caller changed a candle in place between ticks.
+export function matchesRows(rows: number[][], { width, values }: PackedRows): boolean {
+    if (rows.length * width !== values.length) return false
+    let offset = 0
+    for (const row of rows) {
+        if (row.length !== width) return false
+        for (let j = 0; j < width; j++) {
+            if (!Object.is(row[j], values[offset++])) return false
+        }
+    }
+    return true
 }

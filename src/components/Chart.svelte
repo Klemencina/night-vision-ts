@@ -375,9 +375,8 @@
         // Script results can remake grids before loadScripts resolves.
         meta.init(props)
         meta.restore()
-        // TODO: exec only if scripts changed
         try {
-            await hub.loadScripts(true)
+            await hub.loadScripts(true, opt.edit)
         } catch (error) {
             if (disposed) return
             events.emit('remake-grid')

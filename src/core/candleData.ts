@@ -1,3 +1,5 @@
+import Utils from '../stuff/utils'
+
 /** Unix timestamp in milliseconds, followed by OHLC and optional volume. */
 export type Candle =
     | readonly [timestamp: number, open: number, high: number, low: number, close: number]
@@ -60,4 +62,13 @@ export function copySeries(rows: readonly Candle[]): number[][] {
         copy[i] = candle
     }
     return copy
+}
+
+/** Default indicator precision uses the last 100 candles at script initialization. */
+export function candlePrecision(data: number[][]): number {
+    let max = 0
+    for (let i = Math.max(0, data.length - 100); i < data.length; i++) {
+        for (let k = 1; k < 5; k++) max = Math.max(max, Utils.numberLR(data[i][k])[1])
+    }
+    return max
 }

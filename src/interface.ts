@@ -29,7 +29,7 @@ export type { IndicatorInput, IndicatorPatch, DataTarget, DataUpdateOptions, Ove
 
 interface DataChart {
     whenReady(): Promise<void>
-    fullUpdate(options: SetSeriesOptions & { range?: [number, number] }): Promise<void>
+    fullUpdate(options: SetSeriesOptions & { range?: [number, number], edit?: boolean }): Promise<void>
     refreshPresentation(options: SetSeriesOptions): void
 }
 
@@ -876,7 +876,7 @@ class NightVision {
             // Derived overlays cannot keep a removed source series alive.
             for (const pane of panes) pane.overlays = []
         }
-        await chart.fullUpdate({ resetRange })
+        await chart.fullUpdate({ resetRange, edit: true })
         this._history?.check()
     }
 
