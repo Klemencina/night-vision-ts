@@ -1908,6 +1908,139 @@ async function openChartPage(t, deviceScaleFactor = 1) {
     return page
 }
 
+test('draws queued candles on the next frame by default', t => checkCandleFrames(t))
+test('draws queued candles on the next frame when deferral is disabled', t => checkCandleFrames(t, false))
+test('defers only superseded candle frames while a worker reply is pending', t => checkCandleFrames(t, true))
+
+async function checkCandleFrames(t, defer) {
+    const page = await openChartPage(t)
+    const config = defer === undefined ? undefined : { DEFER_CANDLE_REDRAWS: defer }
+    await page.evaluate(config => window.createChart(false, { config }), config)
+    await waitForChart(page)
+    const result = await page.evaluate(async enabled => {
+        const chart = window.chart
+        // MetaHub schedules one more layout after the grids mount. Let it draw
+        // before taking over the frames, or it counts as a candle redraw.
+        for (let idle = 0; idle < 3;) {
+            await new Promise(requestAnimationFrame)
+            idle = chart.meta.refreshTimer === null ? idle + 1 : 0
+        }
+        // Step frames independently of the real worker and its message timing.
+        const frames = new Map()
+        let id = 0
+        window.requestAnimationFrame = callback => {
+            frames.set(++id, callback)
+            return id
+        }
+        window.cancelAnimationFrame = key => frames.delete(key)
+        const frame = async () => {
+            const callbacks = [...frames.values()]
+            frames.clear()
+            for (const callback of callbacks) callback(clock)
+            await Promise.resolve()
+        }
+        const last = chart.hub.mainOv.data.at(-1)
+        const tick = close => chart.updateCandle([last[0], 180, 210, 170, close, 1000])
+        const exec = chart.ww.exec.bind(chart.ww)
+        let clock = 1000
+        performance.now = () => clock
+        let draws = 0
+        let before = 0
+        chart.events.on('test:$chart-pre-update', () => before++)
+        chart.events.on('test:$chart-update', () => draws++)
+        const counts = {}
+        // Simulate synchronous layout and canvas work independently of worker latency.
+        let cost = 1
+        chart.events.on('cost:update-pane', () => { clock += cost })
+        chart.hub.mainOv.settings.precision = 2
+        chart.update('layout', { immediate: true })
+        draws = before = 0
+        chart.ww.exec = async (...args) => {
+            const result = await exec(...args)
+            if (args[0] === 'update-data') {
+                // One frame between each pair of slow replies, with a 1 ms draw.
+                clock += 25
+                await frame()
+            }
+            return result
+        }
+        await Promise.all(Array.from({ length: 6 }, (_, i) => tick(181 + i)))
+        await frame()
+        counts.cheap = [draws, before]
+
+        cost = 35
+        for (const mode of ['deadline', 'cursor', 'immediate', 'mixed', 'auto', 'invalid', 'error', 'failedTail', 'destroy']) {
+            const start = clock
+            chart.hub.mainOv.settings.precision = mode === 'auto' ? undefined : 2
+            chart.update('layout', { immediate: true })
+            draws = before = 0
+            let release, started
+            const gate = new Promise(resolve => { release = resolve })
+            const held = new Promise(resolve => { started = resolve })
+            let calls = 0
+            chart.ww.exec = async (...args) => {
+                if (args[0] === 'update-data' && ++calls === 2) {
+                    started()
+                    await gate
+                    if (mode === 'error' || mode === 'failedTail') throw new Error('failed reply')
+                }
+                return exec(...args)
+            }
+            const first = tick(181)
+            const rest = Promise.allSettled(mode === 'failedTail'
+                ? [tick(182), chart.updateCandle([0, 1, 2, 0, 1])]
+                : [tick(182), tick(183), tick(184)])
+            if (mode === 'mixed') void chart.exportState()
+            await first
+            await held
+            if (mode === 'invalid') await tick(NaN).catch(() => {})
+            clock = start + 119
+            await frame()
+            counts[mode] = [draws]
+            if (mode === 'deadline') clock++
+            if (mode === 'cursor') chart.update('layout', { cursorOnly: true, layout: false })
+            if (mode === 'immediate') {
+                chart.update('layout', { immediate: true })
+                counts[mode].push(draws)
+            }
+            if (mode === 'destroy') chart.destroy()
+            await frame()
+            counts[mode].push(draws)
+            release()
+            const settled = await rest
+            await frame()
+            counts[mode].push(draws, before, calls, settled.filter(x => x.status === 'rejected').length)
+            if (mode === 'deadline') {
+                const picture = window.chartPixels()
+                await tick(184)
+                await frame()
+                counts.same = picture === window.chartPixels() && draws === 3
+                if (!enabled) break
+            }
+        }
+        return counts
+    }, defer)
+    if (!defer) {
+        assert.deepEqual(result, { cheap: [6, 6], deadline: [1, 1, 2, 2, 4, 0], same: true })
+        return
+    }
+    // Draws before and after the intervention and after drain, then pre-update
+    // hooks, worker calls and rejections. Immediate also records the synchronous draw.
+    assert.deepEqual(result, {
+        deadline: [0, 1, 2, 2, 4, 0],
+        cheap: [6, 6],
+        same: true,
+        cursor: [0, 1, 2, 2, 4, 0],
+        immediate: [0, 1, 1, 2, 2, 4, 0],
+        mixed: [1, 1, 2, 2, 4, 0],
+        auto: [1, 1, 2, 2, 4, 0],
+        invalid: [1, 1, 2, 2, 4, 0],
+        error: [0, 0, 1, 1, 4, 1],
+        failedTail: [0, 0, 1, 1, 2, 2],
+        destroy: [0, 0, 0, 0, 2, 3]
+    })
+}
+
 test('reuses candle and indicator pixels only while the view is unchanged', async t => {
     const page = await openChartPage(t)
     await page.evaluate(() => window.createChart())

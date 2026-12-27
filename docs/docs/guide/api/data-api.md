@@ -78,6 +78,15 @@ first candle, then establishes the timeframe when the second arrives. To display
 a single time-based candle immediately, configure the main overlay's
 `settings.timeFrame`.
 
+`$chart-pre-update` and `$chart-update` fire per emitted redraw. Several ticks can
+share a frame. Awaiting `updateCandle()` waits for data and indicators, and
+the browser paints the canvas separately.
+
+For a feed that outruns expensive redraws, you can enable
+[`config.DEFER_CANDLE_REDRAWS`](./chart-config.md#config-defer-candle-redraws).
+It defaults to `false`. With it enabled, an awaited tick may appear one or more
+frames later while others are queued, and listeners may receive fewer events.
+
 Updates preserve the current view. Call `chart.scroll()` after an update if you want
 the existing follow-latest behavior.
 

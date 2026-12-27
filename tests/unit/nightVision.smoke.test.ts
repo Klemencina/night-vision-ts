@@ -322,8 +322,9 @@ calc(src) => src.close
 })
 
 describe('main candle API queue', () => {
-    function createChart() {
+    function createChart(config = {}) {
         const chart = new NightVision(document.createElement('div'), {
+            config,
             data: { panes: [{ overlays: [{
                 type: 'Candles', main: true,
                 data: [[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]]
@@ -561,6 +562,33 @@ describe('main candle API queue', () => {
             await Promise.all([first, second])
             expect(snapshots).toEqual([120000, 180000])
             expect(chart.hub.mainOv!.data).toHaveLength(4)
+        } finally { chart.destroy() }
+    })
+
+    it('keeps candle updates untagged by default', async () => {
+        const { chart } = createChart()
+        const update = vi.spyOn(chart.se, 'updateData').mockResolvedValue()
+        try {
+            await Promise.all([1, 2, 1].map(close => chart.updateCandle([60000, 1, 2, 0, close])))
+            expect(update.mock.calls).toEqual([[], [], []])
+        } finally { chart.destroy() }
+    })
+
+    it('stops deferring a failed burst and starts the next burst independently', async () => {
+        const { chart } = createChart({ DEFER_CANDLE_REDRAWS: true })
+        const tick = () => chart.updateCandle([60000, 1, 2, 0, 1])
+        const update = vi.spyOn(chart.se, 'updateData')
+            .mockResolvedValue()
+            .mockResolvedValueOnce()
+            .mockRejectedValueOnce(new Error('worker failed'))
+        try {
+            const results = await Promise.allSettled([tick(), tick(), tick()])
+            expect(results.map(x => x.status)).toEqual(['fulfilled', 'rejected', 'fulfilled'])
+            const burst = update.mock.calls[0][0]
+            expect(burst).toEqual({ pending: 0, candlesOnly: false })
+            expect(update.mock.calls[2][0]).toBe(burst)
+            await tick()
+            expect(update.mock.calls[3][0]).toEqual({ pending: 0, candlesOnly: true })
         } finally { chart.destroy() }
     })
 

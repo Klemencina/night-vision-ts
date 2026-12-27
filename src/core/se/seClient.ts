@@ -90,15 +90,16 @@ class SeClient {
         }
     }
 
-    async updateData(): Promise<void> {
+    async updateData(candleBacklog?: { pending: number, candlesOnly: boolean }): Promise<void> {
         if (!this.hub?.mainOv?.data) return
         let ohlcv = this.hub.mainOv.data
         if (!this.ww) return
         const changes = new Map<Overlay, number>([[this.hub.mainOv, Math.max(0, ohlcv.length - 2)]])
+        const options = candleBacklog ? { changes, candleBacklog } : { changes }
         // The worker has already received a snapshot once an upload starts.
         // Queue ticks behind it even before the acknowledgement arrives.
         if (this.deferredUpload && !this.uploadsInFlight) {
-            this.chart.update('data', { changes })
+            this.chart.update('data', options)
             return
         }
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
@@ -110,7 +111,7 @@ class SeClient {
             changes.set(ov, update.start)
         }
         // Visible subsets keep row references, including the previous live row.
-        this.chart.update('data', { changes })
+        this.chart.update('data', options)
     }
 
     async execScripts(): Promise<void> {
