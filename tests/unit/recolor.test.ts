@@ -67,6 +67,8 @@ async function run(commands: Command[], calculate = false) {
             }
         }
         if (type === 'engine-state') delete data.last_perf
+        // Both runs share the worker, which stays locked after a custom source
+        if (type === 'data-uploaded') delete data.editable
         const known = type === 'overlay-update'
             ? Object.fromEntries(Object.entries(data).map(([key, x]) => [ids.get(key), x])) : data
         replies.push({ type, data: known, error: error?.message })
