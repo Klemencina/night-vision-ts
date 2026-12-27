@@ -1,11 +1,45 @@
-// [UPDATE] sections of shipped indicators & the same calculations for whole columns.
-// A kernel is used only while the text of the indicator is equal to the one below.
-// To change an indicator, change both, or remove its kernel
+// The [UPDATE] sections of shipped indicators, repeated for whole columns.
+// After a change of an indicator, make the same change here, or remove its kernel.
+// Then update its hash
 
 import type { Columns, Output } from './columns'
 
+/**
+ * Hashes of all shipped indicators, see sourceHash(). They were checked to only read
+ * prices & write to their own series and overlays, and to be equal to their kernels.
+ * With any other text of one of them, the whole chart uses the regular engine
+ */
+export const SOURCES: Record<string, string> = {
+    ALMA: '611-f24e8111',
+    ATR: '410-ab2417ea',
+    ATRp: '441-f1440b63',
+    BB: '641-a118ac48',
+    BBW: '555-c6ba6754',
+    CCI: '763-57c6c6ef',
+    CMO: '602-36e7153c',
+    COG: '437-fac6880b',
+    DMI: '640-54cfffae',
+    EMA: '418-31b8dc36',
+    HMA: '418-3b608843',
+    Ichimoku: '1634-ff4577b4',
+    KC: '665-f4b472fd',
+    KCW: '644-298b701f',
+    MACD: '1023-e375e75a',
+    MFI: '969-69667f26',
+    MOM: '439-8114991f',
+    Ribbon: '624-6af1b69a',
+    ROC: '436-91be23be',
+    RSI: '569-d65d7678',
+    SAR: '557-8ef2cf88',
+    SMA: '418-671ccb71',
+    Stoch: '791-a68f942c',
+    SWMA: '360-3b39ccb8',
+    TSI: '665-6d11b751',
+    VWMA: '420-e5d4ed65',
+    WilliamsR: '923-2c3473c3'
+}
+
 export interface Kernel {
-    update: string
     /** Props used by the script. Other values are left to the regular engine */
     props: Record<string, (x: unknown) => boolean>
     /** call(n) is the id of the n-th std call in the script */
@@ -17,16 +51,10 @@ const num = (x: unknown) => Number.isFinite(x)
 
 const KERNELS: Record<string, Kernel> = {
     ATR: {
-        update: 'Spline(atr($props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => [[[c.atr(p.length, call(1))]]]
     },
     BB: {
-        update: `
-let length = $props.length
-let stddev = $props.stddev
-let [m, h, l] = bb(close, length, stddev)
-Band([h[0], m[0], l[0]], this.specs)`,
         props: { length: int, stddev: num },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-bb(${p.length},${p.stddev})`
@@ -38,16 +66,10 @@ Band([h[0], m[0], l[0]], this.specs)`,
         }
     },
     EMA: {
-        update: 'Spline(ema(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => [[[c.ema(c.close, p.length, call(1))]]]
     },
     MACD: {
-        update: `
-let $ = $props
-let [m, s, h] = macd(close, $.fast, $.slow, $.smooth)
-
-Histogram([h[0], m[0], s[0]], this.specs)`,
         props: { fast: int, slow: int, smooth: int },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-macd(${p.fast}${p.slow}${p.smooth})`
@@ -59,7 +81,6 @@ Histogram([h[0], m[0], s[0]], this.specs)`,
         }
     },
     RSI: {
-        update: 'Range(rsi(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-rsi(${p.length})`
@@ -73,16 +94,10 @@ Histogram([h[0], m[0], s[0]], this.specs)`,
         }
     },
     SMA: {
-        update: 'Spline(sma(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => [[[c.sma(c.close, p.length, call(1))]]]
     },
     Stoch: {
-        update: `
-let $ = $props
-let k = sma(stoch(close, high, low, $.paramK), $.smooth)
-let d = sma(k, $.paramD)
-Stoch([k[0], d[0]], this.specs)`,
         props: { paramK: int, paramD: int, smooth: int },
         calculate: (c, p, call) => {
             const { high, low, close } = c
