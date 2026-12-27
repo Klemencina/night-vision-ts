@@ -80,6 +80,7 @@ let customLoaded = false
 
 // Shared price buffers keep their size between edits. After an unusual length
 // a new run can return other rows, until a full run creates new buffers.
+// Scripts settle only while this is set. Uploading any source clears it too.
 let safeBuffers = false
 
 function lookbacksSafe(): boolean {
@@ -92,9 +93,12 @@ function lookbacksSafe(): boolean {
     })
 }
 
-// Rows without a valid time do not line up with a later full run.
+// Rows without a valid time do not line up with a later full run. That includes
+// the last candle, which a tick can correct in place.
 function plainTick(data: Record<string, any[][]>): boolean {
-    return Object.keys(data).length === 1 && data.ohlcv.every(row => Number.isFinite(row[0]))
+    const last = (se.data.ohlcv?.data as number[][] | undefined)?.at(-1)
+    return Object.keys(data).length === 1 && Number.isFinite(last?.[0]) &&
+        data.ohlcv.every(row => Number.isFinite(row?.[0]))
 }
 
 async function handleMessage(e: WorkerMessage): Promise<void> {
@@ -105,6 +109,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
     switch (e.data.type) {
         case 'upload-scripts':
             if (!e.data.data.builtinsOnly) customLoaded = true
+            safeBuffers = false
             ;(self as any).scriptLib = e.data.data
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break
@@ -132,9 +137,10 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             if (!e.data.data.history) {
                 DatasetWW.update_all(se, e.data.data)
                 if (e.data.data.ohlcv) {
+                    const plain = plainTick(e.data.data)
                     se.update(e.data.data.ohlcv, e)
                     if (current) editRevision = e.data.revision
-                    if (plainTick(e.data.data)) {
+                    if (plain) {
                         for (const id of reusable) {
                             if (!independent.has(se.map[id]?.type)) reusable.delete(id)
                         }

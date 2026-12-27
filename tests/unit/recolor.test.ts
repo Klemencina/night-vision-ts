@@ -274,6 +274,17 @@ describe('display-only indicator edits', () => {
         })
     }
 
+    it('recalculates after a tick corrects a last candle which had no valid time', async () => {
+        const rows = candles(120)
+        rows[119][0] = NaN
+        const work = await matches([
+            upload(), history(rows), layout(['SMA']), ['update-data', tick(last, 90)],
+            ['update-data', tick(last + minute, 91)], ['exec-sel', { SMA: { color: 'red' } }],
+            ['update-data', tick(last + 2 * minute, 92)]
+        ])
+        expect(work[5]).toBe(121)
+    })
+
     it.each<[string, Command[], any]>([
         ['a tick without a valid time', [['update-data', { ohlcv: [[NaN, 1, 2, 0, 1, 1]] }],
             ['update-data', tick(last + minute, 90)]], { color: 'red' }],
@@ -345,12 +356,13 @@ describe('display-only indicator edits', () => {
     })
 
     // Last, since a custom source rules out reuse for the life of the worker.
-    it('recalculates once a custom source was loaded', async () => {
+    it('recalculates once a custom source was loaded, even before the next execution', async () => {
         const red: Command = ['exec-sel', { SMA: { color: 'red' } }]
         const work = await matches([
-            upload({ builtinsOnly: false }), history(), layout(['SMA']), red,
-            upload(), history(), layout(['SMA']), red
+            upload(), history(), layout(['SMA']), upload({ builtinsOnly: false }), red, red,
+            ['update-data', tick(last, 90)], red, history(), layout(['SMA']), red,
+            upload(), history(), layout(['SMA']), red, red
         ])
-        expect([work[3], work[7]]).toEqual([120, 120])
+        expect([4, 5, 7, 10, 14, 15].map(i => work[i])).toEqual([120, 120, 120, 120, 120, 120])
     })
 })
