@@ -26,6 +26,9 @@ export class Columns {
     high!: Column
     low!: Column
     close!: Column
+    volume!: Column
+    hasVolume = false // Often there is none
+    time = 0 // Last candle of the block
     tss!: Record<string, TimeSeries>
     cols = new Map<string, Column>()
     pool: Column[] = []
@@ -36,7 +39,7 @@ export class Columns {
         if (pad === this.pad) return
         this.pad = pad
         this.pool = []
-        for (const k of ['open', 'high', 'low', 'close'] as const) this[k] = this.create()
+        for (const k of ['open', 'high', 'low', 'close', 'volume'] as const) this[k] = this.create()
     }
 
     create(): Column {
@@ -45,8 +48,9 @@ export class Columns {
 
     /** Copy prices of the candles that start at rows[from] */
     load(rows: number[][], from: number): boolean {
-        const { open, high, low, close } = this
+        const { open, high, low, close, volume } = this
         let last = -Infinity
+        this.hasVolume = true
         for (let i = 0; i < this.pad + this.n; i++) {
             const row = rows[from + i]
             if (!Array.isArray(row)) return false
@@ -59,8 +63,16 @@ export class Columns {
             high[i] = h
             low[i] = l
             close[i] = c
+            volume[i] = row[5]
+            this.hasVolume &&= Number.isFinite(row[5])
         }
+        this.time = last
         return true
+    }
+
+    get vol(): Column {
+        if (!this.hasVolume) throw new Error('Unusual volume')
+        return this.volume
     }
 
     /** Series of the script with its latest values before the block */
@@ -69,6 +81,8 @@ export class Columns {
         if (known) return known
         const ts = this.tss[id]
         if (!ts || ts.length > this.pad) throw new Error('Unusual series')
+        // Samplers of 1 ms add a value on every candle, as other series do
+        if (ts.__tf__ && ts.__tf__ !== 1) throw new Error('Unusual series')
         const y = (this.pool[this.cols.size] ??= this.create())
         for (let k = 0; k < ts.length; k++) {
             if (typeof ts[k] !== 'number') throw new Error('Unusual series')
@@ -89,7 +103,9 @@ export class Columns {
         for (const id in this.tss) {
             const ts = this.tss[id]
             const y = this.cols.get(id)
-            if (y) for (let k = 0; k < ts.length; k++) ts[k] = y[this.pad + this.n - 1 - k]
+            if (!y) continue
+            for (let k = 0; k < ts.length; k++) ts[k] = y[this.pad + this.n - 1 - k]
+            if (ts.__tf__) ts.__t0__ = this.time
         }
     }
 
@@ -100,8 +116,17 @@ export class Columns {
         return y
     }
 
-    sma(x: Column, len: number, _id: string): Column {
-        const y = this.col(`${_id}<-sma(${len})`)
+    /** Values that are not a series of the script */
+    temp(k: number, f: (i: number) => number): Column {
+        const y = (this.pool[this.cols.size] ??= this.create())
+        this.cols.set(`temp${k}`, y)
+        for (let i = this.pad, end = i + this.n; i < end; i++) y[i] = f(i)
+        return y
+    }
+
+    // Sum of the last values, divided by `div`
+    total(id: string, x: Column, len: number, div: number): Column {
+        const y = this.col(id)
         const end = this.pad + this.n
         let i = this.pad
         // Windows of 4 candles side by side, each one from its newest value
@@ -113,17 +138,38 @@ export class Columns {
                 c += x[j + 2]
                 d += x[j + 3]
             }
-            y[i] = a / len
-            y[i + 1] = b / len
-            y[i + 2] = c / len
-            y[i + 3] = d / len
+            y[i] = a / div
+            y[i + 1] = b / div
+            y[i + 2] = c / div
+            y[i + 3] = d / div
         }
         for (; i < end; i++) {
             let sum = 0
             for (let j = i, last = i - len; j > last; j--) sum += x[j]
-            y[i] = sum / len
+            y[i] = sum / div
         }
         return y
+    }
+
+    sma(x: Column, len: number, _id: string): Column {
+        return this.total(`${_id}<-sma(${len})`, x, len, len)
+    }
+
+    sum(x: Column, len: number, _id: string): Column {
+        return this.total(`${_id}<-sum(${len})`, x, len, 1)
+    }
+
+    wma(x: Column, len: number, _id: string): Column {
+        return this.map(`${_id}<-wma(${len})`, i => {
+            let norm = 0
+            let sum = 0
+            for (let k = 0; k < len; k++) {
+                const w = (len - k) * len
+                norm += w
+                sum += x[i - k] * w
+            }
+            return sum / norm
+        })
     }
 
     change(x: Column, len: number, _id: string): Column {
@@ -132,6 +178,10 @@ export class Columns {
 
     sub(x: Column, y: Column, _id: string): Column {
         return this.map(`${_id}<-sub`, i => x[i] - y[i])
+    }
+
+    div(x: Column, y: Column, _id: string): Column {
+        return this.map(`${_id}<-div`, i => x[i] / y[i])
     }
 
     stdev(x: Column, len: number, _id: string): Column {
@@ -176,6 +226,28 @@ export class Columns {
             Math.abs(low[i] - close[i - 1])
         ))
         return this.rma(tr, len, id)
+    }
+
+    tr(_id: string): Column {
+        const { high, low, close } = this
+        return this.map(`${_id}<-tr(false)`, i => Math.max(
+            high[i] - low[i],
+            Math.abs(high[i] - close[i - 1]),
+            Math.abs(low[i] - close[i - 1])
+        ))
+    }
+
+    kc(x: Column, len: number, mult: number, useTr: boolean, _id: string): Column[] {
+        const { high, low } = this
+        const id = `${_id}<-kc(${len},${mult},${useTr})`
+        const basis = this.ema(x, len, id + '1')
+        const range = useTr ? this.tr(id + '2') : this.map(id + '3', i => high[i] - low[i])
+        const ema = this.ema(range, len, id + '4')
+        return [
+            basis,
+            this.map(id + '5', i => basis[i] + ema[i] * mult),
+            this.map(id + '6', i => basis[i] - ema[i] * mult)
+        ]
     }
 
     // Only for prices, there is no NaN. The newest of equal values wins (0 & -0)
