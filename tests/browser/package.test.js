@@ -2275,6 +2275,61 @@ test('detached charts stop requesting frames and match an attached chart once sh
     assert.deepEqual(result, { idle: 0, late: true, removed: true, unused: 0 })
 })
 
+test('a detached chart draws nothing until its first frame in the document', async t => {
+    const page = await openPlacementPage(t)
+    const result = await page.evaluate(async () => {
+        const { create, pixels, wait } = window.placement
+        const host = document.getElementById('chart')
+        document.body.style.fontSize = '26px'
+        let draws = 0
+        const { clearRect } = CanvasRenderingContext2D.prototype
+        CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+            draws++
+            return clearRect.apply(this, args)
+        }
+        const options = { config: { CANDLE_TIME: false, FONT: '0.5em monospace' } }
+        const [late, hidden, unused, attached] = Array.from({ length: 4 }, () => document.createElement('div'))
+        const stream = async chart => {
+            await wait(100)
+            const time = window.sampleRows().at(-1)[0]
+            await chart.updateCandle([time, 170, 190, 160, 185, 900])
+            await chart.updateCandle([time + 60000, 185, 195, 180, 182, 900])
+            await wait(100)
+        }
+
+        const ratio = window.devicePixelRatio
+        Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true })
+        const charts = [create('late', late, options), create('hidden', hidden, options), create('unused', unused, options)]
+        await Promise.all(charts.map(stream))
+        const detachedDraws = draws
+        Object.defineProperty(window, 'devicePixelRatio', { value: ratio, configurable: true })
+        host.append(attached)
+        await stream(create('attached', attached, options))
+
+        draws = 0
+        charts[2].destroy()
+        await wait(50)
+        const destroyedDraws = draws
+        const painted = () => new Promise(resolve => requestAnimationFrame(() => {
+            const channel = new MessageChannel()
+            channel.port1.onmessage = resolve
+            channel.port2.postMessage(null)
+        }))
+        const expected = JSON.stringify(pixels(attached))
+        // Page styles can leave a canvas without a size
+        const style = document.createElement('style')
+        style.textContent = '#late canvas { width: 0; height: 0 } #hidden { display: none }'
+        document.head.append(style)
+        host.append(late, hidden)
+        await painted()
+        const first = JSON.stringify(pixels(late)) === expected
+        style.remove()
+        await painted()
+        return { detachedDraws, destroyedDraws, first, shown: JSON.stringify(pixels(hidden)) === expected }
+    })
+    assert.deepEqual(result, { detachedDraws: 0, destroyedDraws: 0, first: true, shown: true })
+})
+
 test('charts in shadow roots draw, measure text and follow the pointer', async t => {
     const page = await openPlacementPage(t)
     const result = await page.evaluate(async () => {

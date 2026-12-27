@@ -31,28 +31,54 @@ function stubFrames() {
 
 const props = { id: 'detached', colors: {}, config: {}, cursor: {} }
 
-it('sets up canvases of a detached chart in one frame', async () => {
+it('waits for a detached canvas without requesting frames and stops on destroy', async () => {
     const runFrames = stubFrames()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const observers = new Set<() => void>()
+    vi.stubGlobal('ResizeObserver', class {
+        constructor(private callback: () => void) {}
+        observe() { observers.add(this.callback) }
+        disconnect() { observers.delete(this.callback) }
+    })
+    const mountBotbar = (target: Element) => {
+        const layout = { botbar: { width: 300, height: 28 } }
+        const botbar = mount(Botbar, { target, props: { props, layout } })
+        flushSync()
+        return botbar
+    }
     const target = document.createElement('div')
-    const botbar = mount(Botbar, { target, props: { props, layout: { botbar: { width: 300, height: 28 } } } })
-    const grid = mount(Canvas, { target, props: {
-        id: 0, props, rr: { id: 0, layers: [] }, layout: { width: 300, height: 100, sbMax: [0, 0] }
-    } })
-    flushSync()
-
-    expect(runFrames()).toBe(2)
-    expect([...target.querySelectorAll('canvas')].map(canvas => canvas.style.width)).toEqual(['300px', '300px'])
+    const waiting = mountBotbar(target)
+    expect(runFrames()).toBe(1)
     expect(runFrames()).toBe(0)
-    expect(warn).not.toHaveBeenCalled()
-    await unmount(botbar)
-    await unmount(grid)
+    expect(observers.size).toBe(1)
+
+    observers.forEach(callback => callback()) // Some browsers report the first size at once
+    expect(target.querySelector('canvas')!.style.width).toBe('')
+    document.body.append(target)
+    observers.forEach(callback => callback())
+    expect(target.querySelector('canvas')!.style.width).toBe('300px')
+    expect(observers.size).toBe(0)
+    await unmount(waiting)
+
+    const destroyed = mountBotbar(document.createElement('div'))
+    runFrames()
+    expect(observers.size).toBe(1)
+    await unmount(destroyed)
+    expect(observers.size).toBe(0)
+
+    // Attached charts need no observer
+    const attached = mountBotbar(target)
+    runFrames()
+    expect(observers.size).toBe(0)
+    expect(target.querySelector('canvas')!.style.width).toBe('300px')
+    await unmount(attached)
+    target.remove()
 })
 
 it('attaches input to an empty grid once it gets a size', async () => {
     const runFrames = stubFrames()
     const layout = { width: 300, height: 0, sbMax: [0, 0] }
-    const grid = mount(Canvas, { target: document.createElement('div'), props: {
+    const target = document.body.appendChild(document.createElement('div'))
+    const grid = mount(Canvas, { target, props: {
         id: 0, props, rr: { id: 0, layers: [] }, layout
     } })
     flushSync()
@@ -69,4 +95,5 @@ it('attaches input to an empty grid once it gets a size', async () => {
     expect(runFrames()).toBe(0)
     await unmount(grid)
     expect(input.destroy).toHaveBeenCalledOnce()
+    target.remove()
 })

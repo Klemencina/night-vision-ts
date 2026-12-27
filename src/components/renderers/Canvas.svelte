@@ -7,6 +7,7 @@
     import { onMount, onDestroy, untrack } from 'svelte'
     import Events from '../../core/events'
     import dpr from '../../stuff/dprCanvas'
+    import whenAttached from '../../stuff/whenAttached'
 
     let { id, props = {}, rr = {}, layout: initialLayout = {} } = $props()
 
@@ -15,8 +16,9 @@
     let layout = $state.raw(untrack(() => initialLayout))
     let disposed = false
     let setupFrame = null
+    let waiting = null // Observer of a canvas outside the document
     let attachFrame = null
-    let wasEmpty = false // No size at the first setup
+    let skipped = false // No size or not attached at the first setup
     // Limit the extra bitmap to 32 MiB of RGBA pixels per renderer.
     const maxCachePixels = 8 * 1024 * 1024
     let cacheCanvas = null
@@ -71,6 +73,7 @@
 
     onDestroy(() => {
         disposed = true
+        waiting?.disconnect()
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
         document.removeEventListener('visibilitychange', invalidateCache)
@@ -79,7 +82,7 @@
     })
 
     function scheduleSetup() {
-        if (disposed || setupFrame !== null) return
+        if (disposed || waiting || setupFrame !== null) return
         setupFrame = requestAnimationFrame(() => {
             setupFrame = null
             if (!disposed) setup()
@@ -137,12 +140,25 @@
     function setup() {
         if (disposed) return
         if (!layout.width || !layout.height) {
-            wasEmpty = true
+            skipped = true
+            return
+        }
+        waiting = whenAttached(element, () => {
+            waiting = null
+            setup()
+        })
+        if (waiting) {
+            skipped = true
             return
         }
         ;[canvas, ctx] = dpr.setup(element, layout.width, layout.height)
-        // Updates and input that came while the grid was empty
-        if (wasEmpty) update()
+        // Updates and input that came before the canvas was ready
+        if (skipped) {
+            update()
+            // Sidebars show the values tracked by the grid layers
+            events.emitSpec(`sb-${id}-left`, 'update-sb', layout)
+            events.emitSpec(`sb-${id}-right`, 'update-sb', layout)
+        }
         if (input && attachFrame === null) attach(input)
     }
 

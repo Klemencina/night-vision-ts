@@ -20,6 +20,7 @@
     import subscribeCandleClock from '../stuff/candleClock'
     import math from '../stuff/math'
     import dpr from '../stuff/dprCanvas'
+    import whenAttached from '../stuff/whenAttached'
     import sb from '../core/primitives/sidebar'
     import MetaHub from '../core/metaHub'
 
@@ -35,6 +36,7 @@
     let events = Events.instance(chartId)
     let disposed = false
     let setupFrame = null
+    let waiting = null // Observer of a canvas outside the document
     let unsubscribeCountdown = null
 
     let S = $derived(side === 'right' ? 1 : 0)
@@ -87,6 +89,7 @@
     })
     onDestroy(() => {
         disposed = true
+        waiting?.disconnect()
         if (setupFrame !== null) cancelAnimationFrame(setupFrame)
         setupFrame = null
         if (mc) mc.destroy()
@@ -95,25 +98,32 @@
     })
 
     function scheduleSetup() {
-        if (disposed || setupFrame !== null) return
+        if (disposed || waiting || setupFrame !== null) return
         setupFrame = requestAnimationFrame(() => {
             setupFrame = null
-            if (disposed) return
-            setup().catch(error => {
-                if (!disposed) console.warn('Sidebar setup failed:', error)
-            })
+            runSetup()
+        })
+    }
+
+    function runSetup() {
+        setup().catch(error => {
+            if (!disposed) console.warn('Sidebar setup failed:', error)
         })
     }
 
     async function setup() {
         if (disposed) return
         if (!layout.sbMax || !layout.height) return
+        waiting = whenAttached(element, () => {
+            waiting = null
+            runSetup()
+        })
+        if (waiting) return
         ;[canvas, ctx] = dpr.setup(element, layout.sbMax[S], layout.height)
 
         scale = getCurrentScale()
         update()
         if (scale) await listeners()
-        if (disposed) return
     }
 
     // TODO: add mouse wheel/touchpad zoom
