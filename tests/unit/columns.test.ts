@@ -28,7 +28,7 @@ async function createEngine(columns: boolean) {
     vi.resetModules()
     const { Scripts } = await import('../../src/core/scripts')
     const { default: se } = await import('../../src/core/se/script_engine')
-    const { setBuiltIns } = await import('../../src/core/se/historyWindows')
+    const { setBuiltIns } = await import('../../src/core/se/shippedScripts')
     const { default: ColumnRun } = await import('../../src/core/se/columns')
     const { default: Utils } = await import('../../src/stuff/utils')
     const upload = vi.fn()
@@ -73,11 +73,15 @@ async function createEngine(columns: boolean) {
 type Engine = Awaited<ReturnType<typeof createEngine>>
 let fast: Engine, original: Engine
 let types: string[]
+let kernels: typeof import('../../src/core/se/columnKernels')
+let sourceHash: typeof import('../../src/core/se/columns').sourceHash
 
 beforeAll(async () => {
     original = await createEngine(false)
     fast = await createEngine(true)
     types = fast.lib.builtIns
+    kernels = await import('../../src/core/se/columnKernels')
+    sourceHash = (await import('../../src/core/se/columns')).sourceHash
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -151,8 +155,7 @@ describe('columns give the results & buffers of the original loop', { timeout: 6
     it('for all shipped indicators over several blocks', async () => {
         const used = watch()
         await check(all(), candles(5300))
-        const { default: kernels } = await import('../../src/core/se/columnKernels')
-        expect([...used].sort()).toEqual(Object.keys(kernels).sort())
+        expect([...used].sort()).toEqual(Object.keys(kernels.default).sort())
     })
 
     it.each<[string, (row: Row, i: number) => any]>([
@@ -184,6 +187,28 @@ describe('columns give the results & buffers of the original loop', { timeout: 6
         ['a missing row', at(200, () => null)]
     ])('for %s', async (_name, change) => {
         await check(all(), candles(420, change))
+    })
+
+    // Failures have to come at the same candle, with the same rows & buffers
+    it.each<[string, any]>([
+        ['a BigInt', 123n], ['an object', { toString: 0 }], ['an object with a number', { val: 5 }]
+    ])('for a volume of %s', async (_name, volume) => {
+        const rows = candles(300, at(203, set(5, volume)))
+        const failures = [await check([['VWMA'], ['SMA']], rows), await check([['SMA'], ['VWMA'], ['EMA']], rows)]
+        expect(failures.map(x => /^TypeError/.test(x))).toEqual(Array(2).fill(!volume.val))
+        if (!volume.val) expect(fast.state()[0].map((x: any) => x[5].length)).toEqual([204, 203, 203])
+        expect(await check([['SMA']], rows)).toBeUndefined()
+    })
+
+    it.each<[string, (row: Row, i: number) => any]>([
+        ['one in the future', at(6, set(0, 1e12))],
+        ['one of NaN', at(6, set(0, NaN))],
+        ['one of NaN just before a block', at(127, set(0, NaN))],
+        ['the lowest safe ones', (x, i) => set(0, -Number.MAX_SAFE_INTEGER + 1499800 + i)(x)],
+        ['the highest safe ones', (x, i) => set(0, Number.MAX_SAFE_INTEGER - 1500300 + i)(x)]
+    ])('for times with %s', async (_name, change) => {
+        await check([['Ichimoku'], ['SMA']], candles(300, change))
+        await check([['Ichimoku', { displacement: 1 }]], candles(300, change))
     })
 
     it('for every length of a short history', async () => {
@@ -222,8 +247,9 @@ describe('columns give the results & buffers of the original loop', { timeout: 6
         const used = watch()
         const odd = types.map((x): Script => [x, { length, smooth: length, paramK: length, max: length }])
         await check([...odd, ['SMA'], ['RSI']], candles(500))
-        // From the last two, as the props of the others are left to the original loop
-        expect(['EMA', 'RSI', 'SMA'].map(x => used.has(x))).toEqual([false, true, true])
+        // Objects can fail at any candle, so nothing is ahead of them
+        expect(['EMA', 'RSI', 'SMA'].map(x => used.has(x)))
+            .toEqual(typeof length === 'object' && length ? [false, false, false] : [false, true, true])
     })
 
     it('for long windows next to short ones, and one that is never ready', async () => {
@@ -334,19 +360,48 @@ describe('columns leave the run as it was', { timeout: 60000 }, () => {
 })
 
 describe('kernels are used only for the code they repeat', { timeout: 60000 }, () => {
-    it.each<[string, (code: any) => void]>([
-        ['[UPDATE]', code => (code.update = code.update.replace('close', 'open'))],
-        ['[INDICATOR]', code => (code.init += '\nbuffsize(close, 20)')],
-        ['[POST]', code => (code.post = 'this.done = true')]
-    ])('not after a change in %s', async (_name, change) => {
+    it.each<[string, string, (code: any) => void]>([
+        ['[UPDATE]', 'SMA', code => (code.update = 'close[0] += 10\n' + code.update)],
+        ['[INDICATOR]', 'SMA', code => (code.init += "\nprop('extra', { def: (this.std = 1) })")],
+        ['[INDICATOR] specs', 'Ichimoku', code =>
+            (code.init = code.init.replace('name: name,', 'name: (close[0] += 1, name),'))],
+        ['[POST]', 'SMA', code => (code.post = 'this.done = true')]
+    ])('not for the whole chart after a change in %s', async (_name, type, change) => {
         const used = watch()
-        const code = { ...fast.lib.iScripts.SMA.code }
-        for (const x of [original, fast]) change(x.lib.iScripts.SMA.code)
+        const code = { ...fast.lib.iScripts[type].code }
+        for (const x of [original, fast]) {
+            change(x.lib.iScripts[type].code)
+            expect(x.lib.iScripts[type].code).not.toEqual(code)
+        }
+        try {
+            await check([[type], ['EMA']], candles(400))
+            expect(used.size).toBe(0)
+        } finally {
+            for (const x of [original, fast]) Object.assign(x.lib.iScripts[type].code, code)
+        }
         await check([['SMA'], ['EMA']], candles(400))
-        expect([...used]).toEqual(['EMA'])
-        for (const x of [original, fast]) Object.assign(x.lib.iScripts.SMA.code, code)
-        await check([['SMA'], ['EMA']], candles(400))
-        expect(used.size).toBe(2)
+        expect([...used].sort()).toEqual(['EMA', 'SMA'])
+    })
+
+    it('covers the expected indicators', () => {
+        const covered = Object.keys(kernels.default)
+        const why = 'A shipped indicator without a kernel makes charts with it slow. Add one, or list it here'
+        expect(covered.sort(), why).toEqual([
+            'ALMA', 'ATR', 'ATRp', 'BB', 'BBW', 'CCI', 'CMO', 'COG', 'DMI', 'EMA', 'HMA', 'Ichimoku',
+            'KC', 'KCW', 'MACD', 'MFI', 'MOM', 'ROC', 'RSI', 'Ribbon', 'SAR', 'SMA', 'SWMA', 'Stoch',
+            'TSI', 'VWMA', 'WilliamsR'
+        ])
+        expect(types.filter(x => !covered.includes(x)), why).toEqual([])
+        expect(Object.keys(kernels.SOURCES).sort()).toEqual([...types].sort())
+    })
+
+    it('knows the text of all shipped indicators', () => {
+        for (const type of types) {
+            const hash = sourceHash(fast.lib.iScripts[type].code)
+            expect(kernels.SOURCES[type], `${type}.navy was changed, so every chart with it lost its fast ` +
+                `calculation. Make the same change in columnKernels.ts, run the tests of this file & then ` +
+                `set SOURCES.${type} to '${hash}'`).toBe(hash)
+        }
     })
 
     it('not next to a custom indicator, or after it', async () => {
@@ -361,11 +416,31 @@ describe('kernels are used only for the code they repeat', { timeout: 60000 }, (
         expect(calculate).not.toHaveBeenCalled()
     })
 
-    // Columns repeat these functions. After a change in one of them, make the same
-    // change in columns.ts & columnKernels.ts, or check that none is needed, and
-    // then update its hash
+    const digest = (code: string) =>
+        createHash('sha256').update(code.replace(/\s+/g, ' ')).digest('hex').slice(0, 12)
+    const advice = (name: string, hash: string) => `${name} was changed. Columns repeat what it does. ` +
+        `Make the same change in columns.ts & columnKernels.ts, or check that none is needed, ` +
+        `run the tests of this file & then set its hash to '${hash}'`
+
+    // Everything here compiles scripts, or keeps & samples their series
+    it.each([
+        ['pane.ts', 'c218dbdf31c2'],
+        ['sampler.ts', '0d4cf39b625c'],
+        ['script_env.ts', '50cd12777ffe'],
+        ['script_ts.ts', '2612efec132d'],
+        ['script_utils.ts', 'af342c347692'],
+        ['symstd.ts', '195e08758964']
+    ])('%s is the one that was checked', (file, expected) => {
+        const hash = digest(readFileSync(`src/core/se/${file}`, 'utf8'))
+        expect(expected, advice(file, hash)).toBe(hash)
+    })
+
     it.each<[string, Record<string, string | string[]>]>([
         ['script_std.ts', {
+            BUF_INC: '1d11aa3eba5a',
+            _add_i: '1b7dd15eb8ca',
+            // The second ones of these three track windows of extrema at once, with the same result (#11)
+            _index_tracking: ['cacdea676763', 'd9077fbb2fae'],
             _i: '5eaa4caa364e',
             _tsid: 'd0497f867fc0',
             add: 'f1483f72739b',
@@ -383,7 +458,6 @@ describe('kernels are used only for the code they repeat', { timeout: 60000 }, (
             div: '208985c26207',
             dmi: '18738d7d5fc2',
             ema: 'e2682cb74d2e',
-            // The second ones track the window at once, with the same result (#11)
             highest: ['b8f5e5910e0d', '64e8beb0d6ba'],
             hma: '715af85c8d51',
             kc: '5db76bb1b89f',
@@ -415,24 +489,23 @@ describe('kernels are used only for the code they repeat', { timeout: 60000 }, (
             wma: 'ed0773944948',
             wpr: 'b66c7b1bfc92'
         }],
-        ['script_env.ts', { limit: '017bab092de9', step: '409a14fe9471', unshift: '1a15d06b36a3' }],
-        ['script_engine.ts', { limit: 'ea48c4491cf4', step: '53454800e827' }],
-        ['sampler.ts', { default: '915876e8dd5a' }],
-        ['pane.ts', { addNewValue: '9f20c7933950' }],
-        ['script_utils.ts', { update: '9b60756a2621' }]
+        ['script_engine.ts', {
+            DEF_LIMIT: '5319ade97f95', init_state: '6d4e41dcf9d2', limit: 'ea48c4491cf4', start: '4c18f02b860e', step: '53454800e827'
+        }]
     ])('%s has the functions that are repeated', (file, expected) => {
         const path = `src/core/se/${file}`
         const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.ES2022, true)
         const hashes: Record<string, string> = {}
-        const visit = (node: ts.Node) => {
-            if (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) || ts.isConstructorDeclaration(node)) {
-                const name = ts.isConstructorDeclaration(node) ? 'constructor' : node.name?.getText() ?? 'default'
-                const code = node.getText().replace(/\s+/g, ' ')
-                hashes[name] = createHash('sha256').update(code).digest('hex').slice(0, 12)
+        const add = (node: ts.Node, name = 'constructor') => (hashes[name] = digest(node.getText()))
+        for (const node of source.statements) {
+            if (ts.isVariableStatement(node)) add(node, node.declarationList.declarations[0].name.getText())
+            if (!ts.isClassDeclaration(node)) continue
+            for (const x of node.members) {
+                if (ts.isMethodDeclaration(x) || ts.isConstructorDeclaration(x)) add(x, x.name?.getText())
             }
-            ts.forEachChild(node, visit)
         }
-        visit(source)
-        for (const [name, known] of Object.entries(expected)) expect([known].flat(), name).toContain(hashes[name])
+        for (const [name, known] of Object.entries(expected)) {
+            expect([known].flat(), advice(`${name} in ${file}`, hashes[name])).toContain(hashes[name])
+        }
     })
 })

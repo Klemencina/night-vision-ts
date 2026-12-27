@@ -7,8 +7,8 @@
 
 import type { TimeSeries } from './script_std'
 import type { default as ScriptEngine } from './script_engine'
-import { onlyShippedScripts } from './historyWindows'
-import KERNELS, { type Kernel } from './columnKernels'
+import { onlyShippedScripts } from './shippedScripts'
+import KERNELS, { SOURCES, type Kernel } from './columnKernels'
 
 export const BLOCK = 5000 // Candles between two pauses of the engine
 const MIN = 64 // Shortest block, also the candles before the first one
@@ -28,7 +28,8 @@ export class Columns {
     close!: Column
     volume!: Column
     hasVolume = false // Often there is none
-    time = 0 // Last candle of the block
+    first = 0 // Times of the first & last candle of the block
+    last = 0
     tss!: Record<string, TimeSeries>
     cols = new Map<string, Column>()
     pool: Column[] = []
@@ -58,6 +59,8 @@ export class Columns {
             if (!Number.isSafeInteger(t) || t <= last) return false
             if (!Number.isFinite(o) || !Number.isFinite(h)) return false
             if (!Number.isFinite(l) || !Number.isFinite(c)) return false
+            // Scripts can fail on other types, all of them have to be at that candle
+            if (row[5] != null && typeof row[5] !== 'number') return false
             last = t
             open[i] = o
             high[i] = h
@@ -66,7 +69,8 @@ export class Columns {
             volume[i] = row[5]
             this.hasVolume &&= Number.isFinite(row[5])
         }
-        this.time = last
+        this.first = rows[from + this.pad][0]
+        this.last = last
         return true
     }
 
@@ -81,8 +85,11 @@ export class Columns {
         if (known) return known
         const ts = this.tss[id]
         if (!ts || ts.length > this.pad) throw new Error('Unusual series')
-        // Samplers of 1 ms add a value on every candle, as other series do
-        if (ts.__tf__ && ts.__tf__ !== 1) throw new Error('Unusual series')
+        // Samplers of 1 ms add a value on every candle, as other series
+        // do, unless their clock is ahead or broken by an earlier candle
+        if (ts.__tf__ && !(ts.__tf__ === 1 && this.first >= ts.__t0__! + 1)) {
+            throw new Error('Unusual series')
+        }
         const y = (this.pool[this.cols.size] ??= this.create())
         for (let k = 0; k < ts.length; k++) {
             if (typeof ts[k] !== 'number') throw new Error('Unusual series')
@@ -105,7 +112,7 @@ export class Columns {
             const y = this.cols.get(id)
             if (!y) continue
             for (let k = 0; k < ts.length; k++) ts[k] = y[this.pad + this.n - 1 - k]
-            if (ts.__tf__) ts.__t0__ = this.time
+            if (ts.__tf__) ts.__t0__ = this.last
         }
     }
 
@@ -291,16 +298,20 @@ export default class ColumnRun {
         this.rows = rows
         this.start = start
         this.next = -1
+        if (rows.length - start <= 2 * MIN) return
         if (!onlyShippedScripts() || Object.keys(se.mods).length) return
         if (!Number.isInteger(se.tf) || Object.values(se.tss).some(ts => ts.__tf__)) return
         for (const id of sel) {
             const { type, code, props } = se.map[id]
-            // The only input that fails in the middle of a calculation, other
-            // indicators should not be ahead of it
-            if (Object.values(props).some(x => typeof x === 'bigint')) return
-            const kernel = Object.hasOwn(KERNELS, type) ? KERNELS[type] : undefined
-            if (!kernel || !isMirrored(kernel, code)) continue
-            if (Object.keys(kernel.props).every(k => kernel.props[k](props[k]))) {
+            // An unknown script can do anything to the others, so it stops all columns.
+            // Other props can fail on a candle where the columns are ahead of it
+            if (!Object.hasOwn(SOURCES, type) || SOURCES[type] !== sourceHash(code) ||
+                !Object.values(props).every(isPlain)) {
+                this.kernels.clear()
+                return
+            }
+            const kernel = KERNELS[type]
+            if (kernel && Object.keys(kernel.props).every(k => kernel.props[k](props[k]))) {
                 this.kernels.set(id, kernel)
             }
         }
@@ -358,9 +369,10 @@ export default class ColumnRun {
         }
         if (outputs.length !== overlays.length || !columns.isComplete()) return false
         const offsets = outputs.map(([, off = 0]) => off * se.tf!)
-        // Every candle has to add a row
-        if (!offsets.every((off, k) => Number.isSafeInteger(rows[i + n - 1][0] + off) &&
-            overlays[k].data.at(-1)?.[0] === rows[i - 1][0] + off)) return false
+        // Every candle has to add a row, also when its time is shifted
+        const times = [i - 1, i, i + n - 1].map(k => rows[k][0])
+        if (!offsets.every((off, k) => times.every(t => Number.isSafeInteger(t + off)) &&
+            overlays[k].data.at(-1)?.[0] === times[0] + off)) return false
 
         outputs.forEach(([cols], k) => {
             const data: number[][] = overlays[k].data
@@ -380,12 +392,15 @@ export default class ColumnRun {
     }
 }
 
-// The script should be exactly the one that the kernel repeats. Its [INDICATOR]
-// section may only declare props & the look of overlays
-function isMirrored(kernel: Kernel, code: any): boolean {
-    const init = code.init
-        .replace(/^prop\(.*\)$/gm, '')
-        .replace(/^let \$ = \$props$/gm, '')
-        .replace(/^this\.specs = [^]*?^\}\)?$/gm, '')
-    return !init.trim() && !code.post.trim() && code.update.trim() === kernel.update.trim()
+/** Hash of all parsed sections, the same as in SOURCES if the script was reviewed */
+export function sourceHash({ init, update, post }: Record<string, string | undefined>): string {
+    const text = [init, update, post].map(x => x || '').join('\n[]\n').replace(/\r/g, '')
+    let hash = 0x811c9dc5
+    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+    return `${text.length}-${(hash >>> 0).toString(16)}`
+}
+
+function isPlain(x: unknown): boolean {
+    if (Array.isArray(x)) return x.every(y => !Array.isArray(y) && isPlain(y))
+    return x == null || ['number', 'string', 'boolean'].includes(typeof x)
 }

@@ -7,7 +7,7 @@ import symstd from './symstd'
 import TS from './script_ts'
 import { TimeSeries } from './script_std'
 import ColumnRun from './columns'
-import { checkScripts, installFastScan, setHistory } from './historyWindows'
+import { checkScripts } from './shippedScripts'
 
 type ScriptDelta = Record<string, Record<string, unknown>>
 
@@ -216,8 +216,6 @@ class ScriptEngine {
             for (var id in this.mods) {
                 this.mods[id].new_env?.(s.uuid, s)
             }
-
-            installFastScan(s.type, s.props.length, s.env.std)
             s.env.build()
         } catch (err) {
             delete this.map[s.uuid]
@@ -389,7 +387,6 @@ class ScriptEngine {
             let ohlcv = this.data.ohlcv.data as number[][]
             let start = this.start(ohlcv)
             this.shared.event = 'step'
-            setHistory(ohlcv, start)
 
             const bar = (i: number, ids: string[]) => {
                 this.iter = i - start
@@ -432,7 +429,6 @@ class ScriptEngine {
             }
             this.post_run_mods(sel)
         } finally {
-            setHistory()
             this.perf = Utils.now() - t1
             this.running = false
             this.send_state()

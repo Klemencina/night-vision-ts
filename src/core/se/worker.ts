@@ -4,7 +4,7 @@ import se, { mergeDeltas } from './script_engine'
 import Utils from '../../stuff/utils'
 import * as u from './script_utils'
 import { DatasetWW } from './dataset'
-import { setBuiltIns } from './historyWindows'
+import { setBuiltIns } from './shippedScripts'
 import { packRows, unpackRows } from './rowTransfer'
 
 // Storage of indicators & overlays

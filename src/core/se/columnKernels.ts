@@ -1,11 +1,45 @@
-// [UPDATE] sections of shipped indicators & the same calculations for whole columns.
-// A kernel is used only while the text of the indicator is equal to the one below.
-// To change an indicator, change both, or remove its kernel
+// The [UPDATE] sections of shipped indicators, repeated for whole columns.
+// After a change of an indicator, make the same change here, or remove its kernel.
+// Then update its hash
 
 import type { Columns, Output } from './columns'
 
+/**
+ * Hashes of all shipped indicators, see sourceHash(). They were checked to only read
+ * prices & write to their own series and overlays, and to be equal to their kernels.
+ * With any other text of one of them, the whole chart uses the regular engine
+ */
+export const SOURCES: Record<string, string> = {
+    ALMA: '611-f24e8111',
+    ATR: '410-ab2417ea',
+    ATRp: '441-f1440b63',
+    BB: '641-a118ac48',
+    BBW: '555-c6ba6754',
+    CCI: '763-57c6c6ef',
+    CMO: '602-36e7153c',
+    COG: '437-fac6880b',
+    DMI: '640-54cfffae',
+    EMA: '418-31b8dc36',
+    HMA: '418-3b608843',
+    Ichimoku: '1634-ff4577b4',
+    KC: '665-f4b472fd',
+    KCW: '644-298b701f',
+    MACD: '1023-e375e75a',
+    MFI: '969-69667f26',
+    MOM: '439-8114991f',
+    Ribbon: '624-6af1b69a',
+    ROC: '436-91be23be',
+    RSI: '569-d65d7678',
+    SAR: '557-8ef2cf88',
+    SMA: '418-671ccb71',
+    Stoch: '791-a68f942c',
+    SWMA: '360-3b39ccb8',
+    TSI: '665-6d11b751',
+    VWMA: '420-e5d4ed65',
+    WilliamsR: '923-2c3473c3'
+}
+
 export interface Kernel {
-    update: string
     /** Props used by the script. Other values are left to the regular engine */
     props: Record<string, (x: unknown) => boolean>
     /** call(n) is the id of the n-th std call in the script */
@@ -18,12 +52,6 @@ const bool = (x: unknown) => typeof x === 'boolean'
 
 const KERNELS: Record<string, Kernel> = {
     ALMA: {
-        update: `
-let length = $props.length
-let offset = $props.offset
-let sigma = $props.sigma
-
-Spline(alma(close, length, offset, sigma), this.specs)`,
         props: { length: int, offset: num, sigma: num },
         calculate: (c, p, call) => {
             const { length: len, offset, sigma } = p
@@ -43,14 +71,10 @@ Spline(alma(close, length, offset, sigma), this.specs)`,
         }
     },
     ATR: {
-        update: 'Spline(atr($props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => [[[c.atr(p.length, call(1))]]]
     },
     ATRp: {
-        update: `
-let k = 100 / close[0]
-Spline(atr($props.length)[0] * k, this.specs)`,
         props: { length: int },
         calculate: (c, p, call) => {
             const atr = c.atr(p.length, call(1))
@@ -58,11 +82,6 @@ Spline(atr($props.length)[0] * k, this.specs)`,
         }
     },
     BB: {
-        update: `
-let length = $props.length
-let stddev = $props.stddev
-let [m, h, l] = bb(close, length, stddev)
-Band([h[0], m[0], l[0]], this.specs)`,
         props: { length: int, stddev: num },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-bb(${p.length},${p.stddev})`
@@ -74,10 +93,6 @@ Band([h[0], m[0], l[0]], this.specs)`,
         }
     },
     BBW: {
-        update: `
-let length = $props.length
-let stddev = $props.stddev
-Spline(bbw(close, length, stddev), this.specs)`,
         props: { length: int, stddev: num },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-bbw(${p.length},${p.stddev})`
@@ -87,7 +102,6 @@ Spline(bbw(close, length, stddev), this.specs)`,
         }
     },
     CCI: {
-        update: 'Range(cci(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => {
             const { close } = c
@@ -104,9 +118,6 @@ Spline(bbw(close, length, stddev), this.specs)`,
         }
     },
     CMO: {
-        update: `
-let length = $props.length
-Spline(cmo(close, length), this.specs)`,
         props: { length: int },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-cmo(${p.length})`
@@ -119,9 +130,6 @@ Spline(cmo(close, length), this.specs)`,
         }
     },
     COG: {
-        update: `
-let length = $props.length
-Spline(cog(close, length), this.specs)`,
         props: { length: int },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-cmo(${p.length})`
@@ -134,9 +142,6 @@ Spline(cog(close, length), this.specs)`,
         }
     },
     DMI: {
-        update: `
-let [adx, dp, dn] = dmi($props.length, $props.smooth)
-Splines([adx[0], dp[0], dn[0]], this.specs)`,
         props: { length: int, smooth: int },
         calculate: (c, p, call) => {
             const { length: len, smooth } = p
@@ -156,12 +161,10 @@ Splines([adx[0], dp[0], dn[0]], this.specs)`,
         }
     },
     EMA: {
-        update: 'Spline(ema(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => [[[c.ema(c.close, p.length, call(1))]]]
     },
     HMA: {
-        update: 'Spline(hma(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => {
             const len = p.length
@@ -174,44 +177,6 @@ Splines([adx[0], dp[0], dn[0]], this.specs)`,
         }
     },
     Ichimoku: {
-        update: `
-let $ = $props
-let donchian = (len, id) => ts(
-    avg(lowest(low, len)[0], highest(high, len)[0]), id
-)
-let conversionLine = donchian($.convLength, 1)
-let baseLine = donchian($.baseLength, 2)
-let leadLine1 = ts(avg(conversionLine[0], baseLine[0]))
-let leadLine2 = donchian($.laggingLength, 3)
-let lagging = ts(close[0])
-offset(leadLine1, $.displacement - 1)
-offset(leadLine2, $.displacement - 1)
-offset(lagging, -$.displacement + 1)
-
-Cloud([leadLine1, leadLine2], this.specs({
-    name: \`Cloud\`,
-    props: {
-        back1: $props.cloudUpColor,
-        back2: $props.cloudDwColor
-    }
-}))
-
-Splines([conversionLine, baseLine], this.specs({
-    name: 'Base Lines',
-    props: {
-        colors: [
-            $props.convColor,
-            $props.baseColor
-        ]
-    }
-}))
-
-Spline(lagging, this.specs({
-    name: 'Lagging Span',
-    props: {
-        color: $props.laggingColor
-    }
-}))`,
         props: { convLength: int, baseLength: int, laggingLength: int, displacement: int },
         calculate: (c, p, call) => {
             const donchian = (len: number, id: string) => {
@@ -232,10 +197,6 @@ Spline(lagging, this.specs({
         }
     },
     KC: {
-        update: `
-let $ = $props
-let [m, h, l] = kc(close, $.length, $.mult, $.trueRange)
-Band([h[0], m[0], l[0]], this.specs)`,
         props: { length: int, mult: num, trueRange: bool },
         calculate: (c, p, call) => {
             const [m, h, l] = c.kc(c.close, p.length, p.mult, p.trueRange, call(1))
@@ -243,10 +204,6 @@ Band([h[0], m[0], l[0]], this.specs)`,
         }
     },
     KCW: {
-        update: `
-let $ = $props
-let w = kcw(close, $.length, $.mult, $.trueRange)
-Spline(w, this.specs)`,
         props: { length: int, mult: num, trueRange: bool },
         calculate: (c, p, call) => {
             const { length: len, mult, trueRange } = p
@@ -255,11 +212,6 @@ Spline(w, this.specs)`,
         }
     },
     MACD: {
-        update: `
-let $ = $props
-let [m, s, h] = macd(close, $.fast, $.slow, $.smooth)
-
-Histogram([h[0], m[0], s[0]], this.specs)`,
         props: { fast: int, slow: int, smooth: int },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-macd(${p.fast}${p.slow}${p.smooth})`
@@ -271,9 +223,6 @@ Histogram([h[0], m[0], s[0]], this.specs)`,
         }
     },
     MFI: {
-        update: `
-let hlc3 = ts((high[0] + low[0] + close[0]) / 3)
-Range(mfi(hlc3, $props.length), this.specs)`,
         props: { length: int },
         calculate: (c, p, call) => {
             const { high, low, close, vol } = c
@@ -290,9 +239,6 @@ Range(mfi(hlc3, $props.length), this.specs)`,
         }
     },
     MOM: {
-        update: `
-let length = $props.length
-Spline(mom(close, length), this.specs)`,
         props: { length: int },
         calculate: (c, p, call) => {
             const { close } = c
@@ -300,15 +246,6 @@ Spline(mom(close, length), this.specs)`,
         }
     },
     Ribbon: {
-        update: `
-let $ = $props
-let arr = []
-for (var i = 0; i < $.number; i++) {
-    let l = $.start + i * $.step
-    arr.push(ema(close, l)[0])
-}
-
-Splines(arr, this.specs)`,
         props: { start: int, number: int, step: int },
         calculate: (c, p, call) => {
             const lines = []
@@ -319,9 +256,6 @@ Splines(arr, this.specs)`,
         }
     },
     ROC: {
-        update: `
-let length = $props.length
-Spline(roc(close, length), this.specs)`,
         props: { length: int },
         calculate: (c, p, call) => {
             const { close } = c
@@ -331,7 +265,6 @@ Spline(roc(close, length), this.specs)`,
         }
     },
     RSI: {
-        update: 'Range(rsi(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => {
             const id = `${call(1)}<-rsi(${p.length})`
@@ -345,9 +278,6 @@ Spline(roc(close, length), this.specs)`,
         }
     },
     SAR: {
-        update: `
-let $ = $props
-Sparse(sar($.start, $.inc, $.max), this.specs)`,
         props: { start: num, inc: num, max: num },
         calculate: (c, p, call) => {
             const { high, low } = c
@@ -401,16 +331,10 @@ Sparse(sar($.start, $.inc, $.max), this.specs)`,
         }
     },
     SMA: {
-        update: 'Spline(sma(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => [[[c.sma(c.close, p.length, call(1))]]]
     },
     Stoch: {
-        update: `
-let $ = $props
-let k = sma(stoch(close, high, low, $.paramK), $.smooth)
-let d = sma(k, $.paramD)
-Stoch([k[0], d[0]], this.specs)`,
         props: { paramK: int, paramD: int, smooth: int },
         calculate: (c, p, call) => {
             const { high, low, close } = c
@@ -424,7 +348,6 @@ Stoch([k[0], d[0]], this.specs)`,
         }
     },
     SWMA: {
-        update: 'Spline(swma(close), this.specs)',
         props: {},
         calculate: (c, _p, call) => {
             const { close } = c
@@ -434,11 +357,6 @@ Stoch([k[0], d[0]], this.specs)`,
         }
     },
     TSI: {
-        update: `
-let $ = $props
-let val = tsi(close, $.short, $.long)
-let sig = ema(val, $.signal)
-Splines([val[0] * 100, sig[0] * 100], this.specs)`,
         props: { long: int, short: int, signal: int },
         calculate: (c, p, call) => {
             const { long, short, signal } = p
@@ -453,7 +371,6 @@ Splines([val[0] * 100, sig[0] * 100], this.specs)`,
         }
     },
     VWMA: {
-        update: 'Spline(vwma(close, $props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => {
             const { close, vol } = c
@@ -465,7 +382,6 @@ Splines([val[0] * 100, sig[0] * 100], this.specs)`,
         }
     },
     WilliamsR: {
-        update: 'Range(wpr($props.length), this.specs)',
         props: { length: int },
         calculate: (c, p, call) => {
             const { high, low, close } = c
