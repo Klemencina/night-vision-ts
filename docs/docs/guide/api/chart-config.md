@@ -254,6 +254,21 @@ Legend button size, px
 CSS margin for legend buttons
 
 
+## config.CANDLES_FIRST
+
+- **Type:** `boolean`
+- **Default:** `false`
+
+Set `config: { CANDLES_FIRST: true }` to draw candles while the worker recalculates built-in indicators. The update promise still waits for the indicators. To change the option at runtime, assign `chart.config = { ...chart.config, CANDLES_FIRST: true }`. Editing the existing config object in place does not apply the change.
+
+The extra draw can help with `setSeries()`, `prependSeries()` and assigning new panes to `chart.data` when their IDs change. Replacing panes with the same IDs, `batch()` and `updateOverlay()` follow the usual draw schedule. The history must contain more than 10,000 rows and more than ten times the number of rows in view. Registering any custom script disables the extra draw.
+
+On a switch, generated indicator arrays and legend values can be briefly empty. The scale may shift when results arrive, and mounting new panes can emit an extra `$chart-update`.
+
+For the same timeframe and coordinate mode, the chart checks the first candle and samples up to three rows where the histories overlap. If a timestamp and its values match, the chart waits for indicators before drawing. This keeps indicators visible when you roll the window with `setSeries([...rows.slice(1), row])` or add older candles through `setSeries()`.
+
+The check can miss a refresh if all sampled candles changed. Unrelated symbols that share a sampled candle can also skip the early draw. Leave this option off if your app needs to avoid any blink during polling. Use `prependSeries()` to preserve the visible bars when loading history and `updateCandle()` for live ticks.
+
 ## config.CANDLE_TIME
 
 - **Type:** `boolean`

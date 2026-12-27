@@ -72,7 +72,10 @@
 
     onMount(() => {
         document.addEventListener('visibilitychange', invalidateCache)
-        scheduleSetup()
+        if (layout.drawOnMount) {
+            setup()
+            update()
+        } else scheduleSetup()
     })
 
     onDestroy(() => {

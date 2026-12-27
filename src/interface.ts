@@ -27,9 +27,15 @@ export type { ChartState, ChartStateOptions, SavedPane, SavedOverlay, SavedIndic
 export type { HistoryLoader, HistoryLoadingOptions, HistoryPage, HistoryRequest } from './core/historyLoader'
 export type { IndicatorInput, IndicatorPatch, DataTarget, DataUpdateOptions, OverlayInput, OverlayPatch, OverlayRow, PaneInput, PanePatch } from './core/paneData'
 
+interface FullUpdateOptions extends SetSeriesOptions {
+    range?: [number, number]
+    series?: 'replace' | 'prepend'
+    edit?: boolean | 'batch'
+}
+
 interface DataChart {
     whenReady(): Promise<void>
-    fullUpdate(options: SetSeriesOptions & { range?: [number, number], edit?: boolean | 'batch' }): Promise<void>
+    fullUpdate(options: FullUpdateOptions): Promise<void>
     refreshPresentation(options: SetSeriesOptions): void
 }
 
@@ -60,6 +66,8 @@ export interface Colors {
 
 export interface ChartConfig {
     DEFER_CANDLE_REDRAWS?: boolean
+    /** Draw candles while large history changes recalculate built-in indicators. Default false. */
+    CANDLES_FIRST?: boolean
     DEFAULT_LEN?: number
     MINIMUM_LEN?: number
     TOOLBAR?: number
@@ -283,7 +291,8 @@ class NightVision {
         if (this._props.indexBased !== undefined) {
             this._data.indexBased = this._props.indexBased
         }
-        this.update('full')
+        if (this.config?.CANDLES_FIRST === true) this.update('full', { series: 'replace' })
+        else this.update('full')
         this._defer(() => this._history?.check())
     }
 
@@ -576,7 +585,9 @@ class NightVision {
             this._invalidateHistory()
             const overlay = this._candleOverlay()
             overlay.data = data
-            await chart.fullUpdate({ resetRange })
+            const options: FullUpdateOptions = { resetRange }
+            if (this.config?.CANDLES_FIRST === true) options.series = 'replace'
+            await chart.fullUpdate(options)
             this._history?.check()
         })
     }
@@ -603,7 +614,8 @@ class NightVision {
             data.length = length + added
             for (let i = length - 1; i >= 0; i--) data[i + added] = data[i]
             for (let i = 0; i < added; i++) data[i] = rows[i]
-            const options: SetSeriesOptions & { range?: [number, number] } = { resetRange: false }
+            const options: FullUpdateOptions = { resetRange: false }
+            if (this.config?.CANDLES_FIRST === true) options.series = 'prepend'
             if (range && this._data.indexBased && length) {
                 options.range = [range[0] + added, range[1] + added]
             }

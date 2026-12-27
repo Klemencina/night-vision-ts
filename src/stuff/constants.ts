@@ -140,6 +140,7 @@ export interface ChartConfigType {
     QUANTIZE_AFTER: number // Quantize cursor after, ms
     AUTO_PRE_SAMPLE: number // Sample size for auto-precision
     DEFER_CANDLE_REDRAWS: boolean // Postpone superseded frames during candle bursts
+    CANDLES_FIRST: boolean
     CANDLE_TIME: boolean // Show remaining candle time
     LEGEND_COLLAPSED: boolean // Collapse legend by default
     FONT: string // Font string (added dynamically)
@@ -176,6 +177,7 @@ export const ChartConfig: ChartConfigType = {
     QUANTIZE_AFTER: 0, // Quantize cursor after, ms
     AUTO_PRE_SAMPLE: 10, // Sample size for auto-precision
     DEFER_CANDLE_REDRAWS: false,
+    CANDLES_FIRST: false,
     CANDLE_TIME: true, // Show remaining candle time
     LEGEND_COLLAPSED: false, // Collapse legend by default
     FONT: '' // Will be set below

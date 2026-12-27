@@ -4,6 +4,7 @@
 
     import { onMount, onDestroy, untrack } from 'svelte'
     import { cancelChart, scheduleChart } from '../core/chartFrame'
+    import { onFullUpload } from '../core/se/seClient'
     import Cursor from '../core/cursor'
     import DataHub from '../core/dataHub'
     import MetaHub from '../core/metaHub'
@@ -110,6 +111,7 @@
     onDestroy(() => {
         disposed = true
         cancelChart(flushUpdate)
+        if (props.config.CANDLES_FIRST) onFullUpload.delete(hub.se)
         clearTimeout(cursorHideTimer)
         clearTimeout(storage.__afterAllId__)
         cursorHideTimer = null
@@ -314,13 +316,7 @@
         if (updateHash) scan.updatePanesHash()
 
         if (needsLayout) {
-            // Pane components own positional event subscriptions and grid resources.
-            // Recreate them when panes change or a different pane becomes main.
-            const paneIds = JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
-            if (paneIds !== renderedPaneIds) {
-                renderedPaneIds = paneIds
-                chartRR++
-            }
+            remountPanes()
             // When only panes/overlays changed (e.g. script-produced overlays),
             // update layout and remake grid without re-running fullUpdate (loadScripts).
             const remake = scan.panesChanged()
@@ -355,10 +351,61 @@
         events.emit('update-legend')
     }
 
+    // Pane components own positional event subscriptions and grid resources.
+    function paneIds() {
+        return JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
+    }
+
+    function remountPanes() {
+        const ids = paneIds()
+        if (ids === renderedPaneIds) return false
+        renderedPaneIds = ids
+        chartRR++
+        return true
+    }
+
+    function drawSeries() {
+        scan.updatePanesHash()
+        // The final update still owns the public cursor notification.
+        const timestamp = lastCursorTimestamp
+        if (remountPanes()) {
+            // Paint new canvases on mount. The old panes are about to be destroyed.
+            layout = new Layout(chartProps, hub, meta)
+            for (const grid of layout.grids) grid.drawOnMount = true
+            refreshSelection(false)
+        } else {
+            update({ immediate: true, refreshCursor: true }, false)
+            events.emit('update-legend')
+        }
+        lastCursorTimestamp = timestamp
+    }
+
+    function sharesCandles(previous, next) {
+        if (!previous.length || !next.length) return false
+        const matches = (row, other) => row.every((value, i) => value === other?.[i])
+        if (matches(previous[0], next[0])) return true
+
+        // Sample inside the overlap to avoid a changing live candle at the edge.
+        // A single identical row is enough to prefer the normal draw schedule.
+        const [start, end] = Utils.fastFilter2(previous, next[0][0], next.at(-1)[0])
+        if (start >= end) return false
+        for (const fraction of [0.25, 0.5, 0.75]) {
+            const row = previous[start + Math.floor((end - start) * fraction)]
+            if (matches(row, Utils.nearestTs(row[0], next)[1])) return true
+        }
+        return false
+    }
+
     // Full update when the dataset or list of panes/overlays changes.
     // TODO: update only panes with overlay changes.
     export async function fullUpdate(opt = {}) {
         if (disposed) return
+        const series = props.config.CANDLES_FIRST === true && !hub.se.chart.scripts.length && opt.series
+        const replace = series === 'replace'
+        const previous = scan.main
+        const previousFrame = timeFrame
+        const source = hub.data
+        const previousMain = hub.mainOv
         let prevIbMode = scan.ibMode
         interval = scan.detectInterval()
         timeFrame = scan.getTimeframe()
@@ -372,17 +419,51 @@
         hub.calcSubset(range)
         hub.init(hub.data)
         hub.detectMain()
-        // Script results can remake grids before loadScripts resolves.
-        meta.init(props)
-        meta.restore()
+        const reuse = previousMain && previousMain === hub.mainOv
+        // Polling clients often resend a copy with only the tail changed.
+        const refresh = replace && previousFrame === timeFrame && !ibc &&
+            sharesCandles(previous, scan.main)
+        const preview = series && !refresh && hub.panes().some(pane => pane.scripts?.length) &&
+            scan.main.length > 10000 &&
+            scan.main.length > 10 * hub.mainOv.dataSubset.length &&
+            (reuse || paneIds() !== renderedPaneIds)
+        function resetMeta() {
+            meta.init(props)
+            meta.restore()
+        }
+        let cleared = false, painted = false
+        function prepareSeries() {
+            if (replace) {
+                if (cursor.mode === 'explore') cursor.clearSelection()
+                for (const ov of hub.allOverlays()) if (ov.prod) ov.data = []
+                hub.updateRange(range)
+                cleared = true
+            }
+            function paint() {
+                if (disposed || source !== hub.data) return
+                drawSeries()
+                painted = true
+            }
+            return { replace, paint }
+        }
+        if (preview) onFullUpload.set(hub.se, prepareSeries)
+        else if (props.config.CANDLES_FIRST) onFullUpload.delete(hub.se)
+        if (preview && reuse) meta.calcOhlcMap()
+        else resetMeta()
         try {
             await hub.loadScripts(true, opt.edit)
         } catch (error) {
             if (disposed) return
+            if (preview && source !== hub.data) throw error
+            if (preview && reuse) resetMeta()
+            if (cleared && !painted) update({ immediate: true, refreshCursor: true }, false)
             events.emit('remake-grid')
             throw error
+        } finally {
+            if (preview && onFullUpload.get(hub.se) === prepareSeries) onFullUpload.delete(hub.se)
         }
-        if (disposed) return
+        if (disposed || (preview && source !== hub.data)) return
+        if (preview && reuse) resetMeta()
         scan.updatePanesHash()
         update({ immediate: true, refreshCursor: true })
         events.emit('remake-grid')

@@ -9,6 +9,7 @@ import type { OverlayUpdate } from './script_engine'
 interface Chart {
     scriptHub?: { iScripts: Record<string, { propsMeta?: PropMeta[] }> }
     ww: WebWork | null
+    config?: { CANDLES_FIRST?: boolean }
     range?: any
     update: (type?: string, opts?: any) => void
 }
@@ -90,6 +91,10 @@ interface EditBase {
     rows: Map<string, number[][]>
 }
 
+// Full uploads can invalidate old indicator rows. Incremental updates bypass
+// this hook and keep their rows for the worker to patch.
+export const onFullUpload = new WeakMap<SeClient, () => { replace: boolean; paint: () => void }>()
+
 class SeClient {
     chart: Chart
     ww: WebWork | null
@@ -98,6 +103,9 @@ class SeClient {
     state: any
     private editBase?: EditBase
     private retainedRows?: EditBase['rows']
+    // A failed replacement leaves no indicator history to patch on the next tick.
+    private retryScripts = false
+    private replacement = 0
     private deferredUpload = false
     private uploadsInFlight = 0
 
@@ -118,6 +126,9 @@ class SeClient {
         switch (e.data?.type) {
             case 'overlay-data':
                 this.editBase = undefined
+                // Worker commands run in order. Results before the latest upload
+                // acknowledgement still belong to the previous history.
+                if (this.chart.config?.CANDLES_FIRST === true && this.uploadsInFlight && onFullUpload.has(this)) break
                 if (this.retainedRows) {
                     for (const pane of e.data.data) {
                         for (const ov of pane.overlays) {
@@ -173,6 +184,13 @@ class SeClient {
 
     async updateData(candleBacklog?: { pending: number, candlesOnly: boolean }): Promise<void> {
         if (!this.hub?.mainOv?.data) return
+        const preview = this.chart.config?.CANDLES_FIRST === true
+        if (preview && this.retryScripts) {
+            // Retry a failed replacement once. A persistent failure must not
+            // turn every subsequent tick into another history upload.
+            this.retryScripts = false
+            return this.uploadAndExec()
+        }
         const base = this.editBase
         this.editBase = undefined
         let ohlcv = this.hub.mainOv.data
@@ -187,10 +205,14 @@ class SeClient {
         }
         const reuse = base && base.revision === this.ww.revision
         const pending = reuse ? new Set(base.rows.keys()) : undefined
+        const replacement = this.replacement
         const data: Record<string, OverlayUpdate> = await this.ww.exec('update-data', { ohlcv: ohlcv.slice(-2) })
+        if (preview && replacement !== this.replacement) return
         for (var ov of this.hub.allOverlays()) {
             const update = data[ov.uuid]
-            if (!update) continue
+            // A replacement clears the rows this reply continues. Its own run
+            // already includes the candle.
+            if (!update || (preview && onFullUpload.has(this) && update.start > ov.data.length)) continue
             // A hidden pane or a replaced array can leave cached rows behind.
             if (reuse && base.rows.get(ov.uuid) === ov.data) pending?.delete(ov.uuid)
             ov.data.length = update.start
@@ -239,6 +261,8 @@ class SeClient {
         const base = this.editBase
         this.editBase = undefined
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
+        const enabled = this.chart.config?.CANDLES_FIRST === true
+        if (enabled) this.retryScripts = false
         if (!hasScripts && this.deferredUpload && !this.uploadsInFlight && this.state?.scripts === 0) {
             // An empty worker would send the same empty overlay list again.
             this.onOverlayData([])
@@ -293,12 +317,29 @@ class SeClient {
                 this.retainedRows = undefined
             }
         } else {
-            const editable = await this.sendData(!hasScripts)
-            // The worker receives candles before it receives the script list.
-            // Never pair a pre-upload layout with a different execution order.
-            keys = editable && keys ? scriptKeys(this.hub.panes(), this.chart.scriptHub, main.data.length) : undefined
-            if (keys && readLayout(keys) !== layout) keys = undefined
-            await this.execScripts()
+            const prepare = enabled && hasScripts && onFullUpload.get(this)
+            const prepared = prepare ? prepare() : undefined
+            if (prepared?.replace) this.replacement++
+            try {
+                const editable = await this.sendData(!hasScripts)
+                // The worker receives candles before it receives the script list.
+                // Never pair a pre-upload layout with a different execution order.
+                keys = editable && keys ? scriptKeys(this.hub.panes(), this.chart.scriptHub, main.data.length) : undefined
+                if (keys && readLayout(keys) !== layout) keys = undefined
+                // Dispatch first so painting cannot hold up the worker.
+                const execution = this.execScripts()
+                if (prepared && prepare === onFullUpload.get(this)) {
+                    try {
+                        prepared.paint()
+                    } catch (error) {
+                        console.warn('[NightVision] Early candle draw failed', error)
+                    }
+                }
+                await execution
+            } catch (error) {
+                if (prepared?.replace && prepare === onFullUpload.get(this)) this.retryScripts = true
+                throw error
+            }
         }
         // Every state change advances the transport revision, including direct calls,
         // script uploads and ticks queued while a calculation is in flight.

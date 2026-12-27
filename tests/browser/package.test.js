@@ -4849,3 +4849,330 @@ Spline([5 in row ? 1 : 0, ...row.slice(1)], { name: 'Echo' })`
     })
     assert.deepEqual(result, { transfers: [true, false], packed: true, cloned: true })
 })
+
+for (const indexBased of [false, true]) {
+    test(`draws the new series while scripts run, indexBased=${indexBased}`, async t => {
+        const page = await browser.newPage()
+        t.after(() => page.close())
+        await page.goto(origin)
+        await page.waitForFunction(() => window.createChart)
+        await page.evaluate(indexBased => window.createChart(indexBased, { config: { CANDLES_FIRST: true } }), indexBased)
+        await waitForChart(page)
+        const result = await page.evaluate(async () => {
+            const c = window.chart
+            const rows = window.sampleRows(30000)
+            const exec = c.ww.exec.bind(c.ww)
+            const frame = () => new Promise(requestAnimationFrame)
+            const failure = new Error('script failed')
+            let release
+            let started
+            let fail = false
+            let remakes = 0
+            c.events.on('test:remake-grid', () => remakes++)
+            c.ww.exec = async (type, ...args) => {
+                if (type === 'exec-all-scripts') {
+                    await new Promise(resolve => {
+                        release = resolve
+                        started()
+                    })
+                    if (fail) throw failure
+                }
+                return exec(type, ...args)
+            }
+            const hold = async operation => {
+                remakes = 0
+                const entered = new Promise(resolve => { started = resolve })
+                let settled = false
+                const pending = operation().finally(() => { settled = true })
+                await entered
+                await frame()
+                await frame()
+                const view = {
+                    settled, remakes,
+                    pixels: window.chartPixels(),
+                    candles: window.hasCandlePixels(),
+                    close: Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent),
+                    length: window.indicator().data.length,
+                    offset: window.indicator().indexOffset
+                }
+                release()
+                try {
+                    await pending
+                } catch (error) {
+                    if (error !== failure) throw error
+                    view.failed = true
+                }
+                return view
+            }
+            await frame()
+            await frame()
+            const before = window.chartPixels()
+            const small = await hold(() => c.setSeries(window.sampleRows(10000, 1704153600000)))
+            const swap = await hold(() => c.setSeries(rows))
+            const count = window.indicator().data.length
+            const older = window.sampleRows(10, rows[0][0] - 600000)
+            const prepend = await hold(() => c.prependSeries(older))
+            fail = true
+            const replacement = window.sampleRows(30000, 1704153600000)
+            const failed = await hold(() => c.setSeries(replacement.slice(0, -1)))
+            await frame()
+            await frame()
+            const afterError = window.indicator().data.length
+            const errorClose = Number(document.querySelectorAll('.nvjs-ll-value')[3]?.textContent)
+            c.ww.exec = exec
+            await c.updateCandle(replacement.at(-1))
+            return {
+                skipped: before === small.pixels, changed: small.pixels !== swap.pixels, swap: { ...swap, pixels: undefined }, count,
+                prepend: { ...prepend, pixels: undefined }, failed: failed.failed, afterError,
+                errorClose, last: rows.at(-1)[4], previous: replacement.at(-2)[4],
+                recovered: window.indicator().data.at(-1)[1], expected: window.expectedSma()
+            }
+        })
+        assert.equal(result.skipped, true)
+        assert.equal(result.swap.remakes, 0)
+        assert.equal(result.prepend.remakes, 0)
+        assert.equal(result.changed, true)
+        assert.equal(result.swap.candles, true)
+        assert.equal(result.swap.settled, false)
+        assert.equal(result.swap.close, result.last)
+        assert.equal(result.swap.length, 0)
+        assert.equal(result.count, 30000)
+        assert.equal(result.prepend.settled, false)
+        assert.equal(result.prepend.length, result.count)
+        if (indexBased) assert.equal(result.prepend.offset, 10)
+        assert.equal(result.failed, true)
+        assert.equal(result.afterError, 0)
+        assert.equal(result.errorClose, result.previous)
+        assert.equal(result.recovered, result.expected)
+    })
+}
+
+async function trackIndicatorLengths(page) {
+    await page.evaluate(() => {
+        for (const c of [window.chart, window.peer].filter(Boolean)) {
+            const exec = c.ww.exec.bind(c.ww)
+            c.lengths = []
+            c.ww.exec = (type, ...args) => {
+                if (type === 'exec-all-scripts') {
+                    c.lengths.push(c.hub.allOverlays().find(ov => ov.prod).data.length)
+                }
+                return exec(type, ...args)
+            }
+        }
+    })
+}
+
+for (const rolling of [true, false]) {
+    const change = rolling ? 'rolling the window' : 'adding older candles'
+    test(`CANDLES_FIRST retains indicators when ${change} with setSeries`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(() => window.createChart(false, { config: { CANDLES_FIRST: true } }))
+        await waitForChart(page)
+        await page.evaluate(() => window.chart.setSeries(window.sampleRows(20000)))
+        await trackIndicatorLengths(page)
+        const lengths = await page.evaluate(async rolling => {
+            const rows = window.sampleRows(20001)
+            const next = rolling
+                ? rows.slice(1)
+                : [...window.sampleRows(500, rows[0][0] - 500 * 60000), ...rows.slice(0, -1)]
+            await window.chart.setSeries(next)
+            // A different symbol can share every timestamp.
+            await window.chart.setSeries(next.map(([time, ...values]) => [time, ...values.map(v => v + 10)]))
+            return window.chart.lengths
+        }, rolling)
+        assert.deepEqual(lengths, [20000, 0])
+        await checkSma(page)
+    })
+}
+
+test('CANDLES_FIRST keeps indicators when replacement panes reuse their IDs', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart(false, { config: { CANDLES_FIRST: true } }))
+    await waitForChart(page)
+    await trackIndicatorLengths(page)
+    const lengths = await page.evaluate(async () => {
+        const c = window.chart
+        const pane = c.data.panes[0]
+        const overlays = pane.overlays.map(ov => ov.main ? { ...ov, data: window.sampleRows(20000, 1704153600000) } : ov)
+        const load = c.hub.loadScripts.bind(c.hub)
+        let pending
+        c.hub.loadScripts = (...args) => pending = load(...args)
+        c.data = { panes: [{ ...pane, overlays }] }
+        await pending
+        return c.lengths
+    })
+    assert.deepEqual(lengths, [80])
+    await checkSma(page)
+})
+
+test('CANDLES_FIRST follows config assignments independently on two charts', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(async () => {
+        window.createChart(false, { config: { CANDLES_FIRST: true } })
+        const target = document.createElement('div')
+        document.body.append(target)
+        const { NightVision } = await import('night-vision-ts')
+        window.peer = new NightVision(target, {
+            id: 'peer', width: 680, height: 250,
+            data: { panes: [{
+                overlays: [{ type: 'Candles', data: window.sampleRows() }],
+                scripts: [{ type: 'SMA', props: { length: 5 } }]
+            }] }
+        })
+    })
+    await waitForChart(page)
+    await page.waitForFunction(() => window.peer.hub.allOverlays().some(ov => ov.prod && ov.data.length === 80))
+    await trackIndicatorLengths(page)
+    for (const enabled of [true, false]) {
+        if (!enabled) {
+            await page.evaluate(() => {
+                window.chart.config = { CANDLES_FIRST: false }
+                window.peer.config = { CANDLES_FIRST: true }
+            })
+            await waitForChart(page)
+        }
+        const lengths = await page.evaluate(async start => {
+            const charts = [window.chart, window.peer]
+            const updates = charts.map(c => c.setSeries(window.sampleRows(20000, start)))
+            await Promise.all(updates)
+            return charts.map(c => c.lengths.at(-1))
+        }, enabled ? 1704153600000 : 1704240000000)
+        assert.deepEqual(lengths, enabled ? [0, 80] : [20000, 0])
+    }
+    await page.evaluate(() => window.peer.destroy())
+    await checkSma(page)
+})
+
+test('a tick sent while replacement candles upload waits for the new indicator rows', async t => {
+    const page = await openChartPage(t)
+    await page.evaluate(() => window.createChart(false, { config: { CANDLES_FIRST: true } }))
+    await waitForChart(page)
+    const result = await page.evaluate(async () => {
+        const chart = window.chart
+        const rows = window.sampleRows(20000, 1704153600000)
+        const last = rows.at(-1)
+        const state = chart.data
+        state.panes[0].overlays.find(ov => ov.main).data = rows
+        chart.data = state
+        await chart.updateCandle([last[0], 100, 200, 50, 150, 9])
+        await chart.addOverlay(0, { type: 'Spline', data: [] })
+        const data = window.indicator().data
+        const value = [data.length, Object.keys(data).length, data.at(-1)[1], window.expectedSma()]
+        chart.destroy()
+        return value
+    })
+    assert.deepEqual(result.slice(0, 2), [20000, 20000])
+    assert.equal(result[2], result[3])
+})
+
+for (const enabled of [false, true]) {
+    test(`array-swapping ticks and polling keep indicator history, CANDLES_FIRST=${enabled}`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(enabled => window.createChart(false, {
+            config: enabled ? { CANDLES_FIRST: true } : {}
+        }), enabled)
+        await waitForChart(page)
+        const result = await page.evaluate(async () => {
+            const c = window.chart
+            await c.setSeries(window.sampleRows(20000))
+            const main = c.hub.mainOv
+            const tick = () => {
+                const last = main.data.at(-1)
+                main.data = [...main.data, [last[0] + 60000, 100, 110, 90, 105, 5]]
+                return c.se.updateData()
+            }
+            await Promise.all(Array.from({ length: 5 }, tick))
+            for (let i = 0; i < 5; i++) await tick()
+            const lengths = [main.data.length, window.indicator().data.length]
+            const exec = c.ww.exec.bind(c.ww)
+            const history = []
+            c.ww.exec = (type, ...args) => {
+                // Verified resends patch the existing run with an update-data command.
+                if (type === 'exec-all-scripts' || args[0]?.history) {
+                    history.push(window.indicator()?.data.length)
+                }
+                return exec(type, ...args)
+            }
+            const rows = main.data.slice()
+            rows[rows.length - 1] = [rows.at(-1)[0], 100, 110, 90, 108, 5]
+            await c.setSeries(rows)
+            await c.updateOverlay(0, 0, { data: rows })
+            const loads = []
+            const load = c.hub.loadScripts.bind(c.hub)
+            c.hub.loadScripts = (...args) => {
+                const pending = load(...args)
+                loads.push(pending)
+                return pending
+            }
+            for (let i = 0; i < 5; i++) {
+                main.data = rows.slice()
+                const state = c.data
+                c.data = state
+            }
+            await Promise.all(loads)
+            const next = window.sampleRows(20010, 1704153600000)
+            await c.setSeries(next)
+            c.ww.exec = exec
+            // Let the preceding grid's metadata refresh paint before taking the snapshot.
+            await new Promise(resolve => setTimeout(resolve, 0))
+            await new Promise(requestAnimationFrame)
+            await new Promise(requestAnimationFrame)
+            const before = window.chartPixels()
+            let release, enter
+            const entered = new Promise(resolve => { enter = resolve })
+            c.ww.exec = async (type, ...args) => {
+                if (type === 'exec-all-scripts') {
+                    await new Promise(resolve => { release = resolve; enter() })
+                }
+                return exec(type, ...args)
+            }
+            c.data = { panes: [{
+                overlays: [{ type: 'Candles', data: next }],
+                scripts: [{ type: 'SMA', props: { length: 5 } }]
+            }] }
+            await entered
+            await new Promise(requestAnimationFrame)
+            const unchanged = window.chartPixels() === before
+            release()
+            await loads.at(-1)
+            return { lengths, history, unchanged }
+        })
+        assert.deepEqual(result.lengths, [20010, 20010])
+        assert.deepEqual(result.history, [...Array(7).fill(20010), enabled ? 0 : 20010])
+        assert.equal(result.unchanged, true)
+        await checkSma(page)
+    })
+
+    test(`custom ranges and failing indicators keep the normal worker path, CANDLES_FIRST=${enabled}`, async t => {
+        const page = await openChartPage(t)
+        await page.evaluate(enabled => window.createChart(false, {
+            config: { CANDLES_FIRST: enabled },
+            scripts: [{ code: `[OVERLAY name=Unsafe, ctx=Canvas, version=1.0.0]
+draw(ctx) { }
+yRange(data) => [data[data.length-1][1], data[0][1]]
+[INDICATOR name=Checked, version=1.0.0]
+[UPDATE]
+if (close[0] > 50000) throw new Error('bad close')
+Unsafe(sma(close, 5), {name:'Checked'})
+` }],
+            indicators: [{ type: 'SMA', props: { length: 5 } }, { type: 'Checked' }]
+        }), enabled)
+        await waitForChart(page)
+        const result = await page.evaluate(async () => {
+            const c = window.chart
+            const rows = window.sampleRows(20000, 1704153600000)
+            await c.setSeries(rows)
+            const exec = c.ww.exec.bind(c.ww)
+            let uploads = 0
+            c.ww.exec = (type, ...args) => {
+                if (type === 'upload-data') uploads++
+                return exec(type, ...args)
+            }
+            const bad = rows.map(([time]) => [time, 60000, 60005, 59995, 60001, 1])
+            const message = await c.setSeries(bad).catch(error => error.message)
+            for (let i = 0; i < 3; i++) await c.updateCandle(bad.at(-1)).catch(() => {})
+            return { uploads, message, lengths: c.hub.allOverlays().filter(o => o.prod).map(o => o.data.length) }
+        })
+        assert.deepEqual(result, { uploads: 1, message: 'bad close', lengths: [20000, 20000] })
+    })
+}
