@@ -6446,3 +6446,611 @@ test('settings window values survive theme changes and full recalculations', { t
         await checkSma(5, '#ff0000', 'theme')
     })
 })
+
+// One or two charts with stable UUIDs, so replacing the data keeps the panes.
+async function createRefreshPage(t, { indexBased = false, touch = false, line = false, measure = false, charts = 1 } = {}) {
+    const context = await browser.newContext({ viewport: { width: 1000, height: 900 }, hasTouch: touch })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    t.after(async () => {
+        await context.close()
+        assert.deepEqual(errors, [])
+    })
+    await page.addInitScript(touch => {
+        if (touch) window.onorientationchange = null
+        // Live listeners on targets that outlive a refresh
+        const live = new Map()
+        window.listeners = () => [...live].reduce((sum, [target, handlers]) =>
+            sum + (target.isConnected === false ? 0 : handlers.length), 0)
+        const { addEventListener, removeEventListener } = EventTarget.prototype
+        const list = target => {
+            const counted = target === window || target === document || target instanceof HTMLCanvasElement
+            if (counted && !live.has(target)) live.set(target, [])
+            return counted ? live.get(target) : []
+        }
+        const find = (handlers, type, handler) => handlers.findIndex(h => h[0] === type && h[1] === handler)
+        EventTarget.prototype.addEventListener = function (type, handler, options) {
+            const handlers = list(this)
+            if (find(handlers, type, handler) < 0) handlers.push([type, handler])
+            return addEventListener.call(this, type, handler, options)
+        }
+        EventTarget.prototype.removeEventListener = function (type, handler, options) {
+            const handlers = list(this)
+            const i = find(handlers, type, handler)
+            if (i >= 0) handlers.splice(i, 1)
+            return removeEventListener.call(this, type, handler, options)
+        }
+    }, touch)
+    await page.goto(origin)
+    await page.evaluate(async ({ indexBased, line, measure, charts }) => {
+        const { NightVision } = await import('night-vision-ts')
+        const row = i => {
+            const close = 100 + 10 * Math.sin(i / 20)
+            return [1704067200000 + i * 60000, close - 0.5, close + 1, close - 1, close, 10]
+        }
+        let rows = Array.from({ length: 600 }, (_, i) => row(i))
+        const lines = [{ type: 'segment', p1: [row(420)[0], 100], p2: [row(470)[0], 100], uuid: 'line' }]
+        const makeData = () => ({
+            indexBased,
+            panes: [{
+                uuid: 'pane',
+                overlays: [
+                    { uuid: 'main', type: 'Candles', main: true, data: rows.slice() },
+                    ...(line ? [{ uuid: 'tool', type: 'LineTool', data: [], dataExt: { lines } }] : []),
+                    ...(measure ? [{ uuid: 'range', type: 'RangeTool', data: [] }] : [])
+                ],
+                scripts: [{ uuid: 'sma', type: 'SMA', props: { length: 5 } }]
+            }]
+        })
+        document.getElementById('chart').remove()
+        window.instances = Array.from({ length: charts }, (_, i) => {
+            const target = document.createElement('div')
+            target.id = `target-${i}`
+            document.body.append(target)
+            return new NightVision(target, {
+                id: `refresh-${i}`, width: 900, height: 400, data: makeData()
+            })
+        })
+        const chart = window.instances[0]
+        const frame = () => new Promise(requestAnimationFrame)
+        let first = 0
+        window.view = {
+            row, lines, frame, chart, makeData,
+            // Pause the next recalculation until the returned function is called
+            hold: () => {
+                const loadScripts = chart.hub.loadScripts
+                let finish
+                const held = new Promise(resolve => { finish = resolve })
+                chart.hub.loadScripts = async function (...args) {
+                    delete chart.hub.loadScripts
+                    await held
+                    return loadScripts.apply(this, args)
+                }
+                return finish
+            },
+            // Main candle time under a horizontal position, in candles
+            under: x => {
+                const ti = chart.layout.main.x2ti(x)
+                return indexBased ? ti + (chart.hub.mainOv.data[0][0] - row(0)[0]) / 60000 : (ti - row(0)[0]) / 60000
+            },
+            refresh: {
+                data: async c => { c.data = makeData() },
+                series: c => c.setSeries(rows, { resetRange: false }),
+                prepend: async c => {
+                    const older = Array.from({ length: 50 }, (_, i) => row(first - 50 + i))
+                    await c.prependSeries(older)
+                    first -= 50
+                    rows = [...older, ...rows]
+                },
+                tick: c => c.updateCandle(row(599))
+            },
+            ready: async () => {
+                for (let i = 0; i < 4; i++) await frame()
+                await new Promise(resolve => setTimeout(resolve, 30))
+            }
+        }
+        await Promise.all(window.instances.map(c => c.setSeries(rows)))
+        for (const c of window.instances) c.range = indexBased ? [400, 500] : [row(400)[0], row(500)[0]]
+    }, { indexBased, line, measure, charts })
+    // Pointer handlers load lazily.
+    await page.waitForFunction(count =>
+        [...document.querySelectorAll('.nvjs-grid canvas')].filter(c => c.style.touchAction === 'none').length === count, charts)
+    await page.evaluate(() => window.view.ready())
+    const under = x => page.evaluate(async x => {
+        await window.view.frame()
+        await window.view.frame()
+        return window.view.under(x)
+    }, x)
+    const near = (actual, expected, message) =>
+        assert.ok(Math.abs(actual - expected) < 0.8, `${message}: ${actual} instead of ${expected}`)
+    return { page, context, under, near }
+}
+
+for (const indexBased of [false, true]) {
+    test(`a drag keeps its candle under the pointer through data refreshes, index mode ${indexBased}`, async t => {
+        const { page, under, near } = await createRefreshPage(t, { indexBased, charts: 2 })
+        // Listeners settle once the first refresh is done.
+        await page.evaluate(async () => { await window.view.refresh.series(window.view.chart); await window.view.ready() })
+        const before = await page.evaluate(() => ({ count: window.listeners(), peer: [...window.instances[1].range] }))
+        const start = await under(300)
+        await page.mouse.move(300, 200)
+        await page.mouse.down()
+        let x = 300
+        const drag = async message => {
+            x += 15
+            await page.mouse.move(x, 200, { steps: 3 })
+            near(await under(x), start, message)
+        }
+        await drag('before a refresh')
+        for (const type of ['tick', 'data', 'series', 'prepend', 'tick', 'data']) {
+            await page.evaluate(async type => {
+                await window.view.refresh[type](window.view.chart)
+                await window.view.refresh[type === 'prepend' ? 'series' : type](window.instances[1])
+                await window.view.ready()
+            }, type)
+            near(await under(x), start, `after ${type}, before moving`)
+            await drag(`after ${type}`)
+        }
+        // The pointer moves while the worker still recalculates longer history.
+        await page.evaluate(() => {
+            const { chart, refresh, hold } = window.view
+            window.finishWorker = hold()
+            window.pending = refresh.prepend(chart)
+        })
+        await page.waitForFunction(() => !Object.hasOwn(window.view.chart.hub, 'loadScripts'))
+        await drag('during the recalculation')
+        await page.evaluate(async () => {
+            window.finishWorker()
+            await window.pending
+            await window.view.ready()
+        })
+        await drag('after the recalculation')
+        // Several refreshes at once
+        await page.evaluate(async () => {
+            const { chart, refresh, ready } = window.view
+            await Promise.all([refresh.series(chart), refresh.series(chart), refresh.prepend(chart), refresh.data(chart)])
+            await ready()
+        })
+        await page.mouse.up()
+        const after = await page.evaluate(() => ({
+            count: window.listeners(), peer: [...window.instances[1].range], locked: window.view.chart.cursor.locked
+        }))
+        assert.deepEqual(after, { ...before, locked: false })
+        const range = await page.evaluate(() => [...window.view.chart.range])
+        await page.mouse.move(x - 100, 200)
+        assert.deepEqual(await page.evaluate(() => [...window.view.chart.range]), range, 'released')
+    })
+}
+
+test('a drag continues from the new view when a refresh resets the range', async t => {
+    const { page } = await createRefreshPage(t)
+    await page.mouse.move(300, 200)
+    await page.mouse.down()
+    await page.mouse.move(500, 200, { steps: 4 })
+    const [reset, width] = await page.evaluate(async () => {
+        const { chart, row, ready } = window.view
+        await chart.setSeries(Array.from({ length: 900 }, (_, i) => row(i)))
+        await ready()
+        return [[...chart.range], chart.layout.main.width]
+    })
+    await page.mouse.move(530, 200, { steps: 3 })
+    const range = await page.evaluate(() => [...window.view.chart.range])
+    await page.mouse.up()
+    const shift = (30 / width) * (reset[1] - reset[0])
+    assert.ok(Math.abs(range[0] - reset[0] + shift) < 1000 && Math.abs(range[1] - reset[1] + shift) < 1000,
+        JSON.stringify({ reset, range, shift }))
+})
+
+test('touch pan, momentum and pinch continue through data refreshes', { skip: browserName !== 'chromium' }, async t => {
+    const { page, context, under, near } = await createRefreshPage(t, { indexBased: true, touch: true })
+    const cdp = await context.newCDPSession(page)
+    const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', {
+        type, touchPoints: points.map((x, id) => ({ x, y: 200, id }))
+    })
+    const refresh = type => page.evaluate(async type => {
+        await window.view.refresh[type](window.view.chart)
+        await window.view.ready()
+    }, type)
+    await touch('touchStart', 300)
+    await touch('touchMove', 320)
+    await touch('touchMove', 340)
+    const start = await under(340)
+    for (const [i, type] of ['data', 'prepend', 'series'].entries()) {
+        await refresh(type)
+        await touch('touchMove', 370 + i * 30)
+        near(await under(370 + i * 30), start, `pan after ${type}`)
+    }
+    await touch('touchEnd')
+
+    // A quick swipe, refreshed at its first momentum step
+    await page.waitForTimeout(50)
+    const steps = page.evaluate(() => new Promise(resolve => {
+        const { chart } = window.view
+        const positions = []
+        const position = () => chart.range[1] - chart.hub.mainOv.data.length
+        window.swipeEnded = false
+        chart.events.on('momentum:$range-update', () => {
+            if (!window.swipeEnded) return
+            positions.push(position())
+            if (positions.length === 1) window.view.refresh.prepend(chart)
+            if (positions.length === 3) window.view.refresh.data(chart)
+        })
+        setTimeout(() => {
+            chart.events.off('momentum')
+            resolve(positions.length)
+        }, 900)
+        addEventListener('touchend', () => { window.swipeEnded = true }, { capture: true, once: true })
+    }))
+    await touch('touchStart', 300)
+    for (let x = 330; x <= 500; x += 34) await touch('touchMove', x)
+    await touch('touchEnd')
+    assert.ok(await steps > 5, `momentum steps: ${await steps}`)
+
+    const span = () => page.evaluate(async () => {
+        await window.view.ready()
+        const { range } = window.view.chart
+        return range[1] - range[0]
+    })
+    await touch('touchStart', 300, 500)
+    await touch('touchMove', 290, 510)
+    await touch('touchMove', 280, 520)
+    const pinched = await span()
+    await refresh('prepend')
+    assert.ok(Math.abs(await span() - pinched) < 1e-6)
+    await touch('touchMove', 250, 550)
+    const zoomed = await span()
+    assert.ok(Math.abs(zoomed / pinched - 240 / 300) < 0.05, `pinch: ${pinched} to ${zoomed}`)
+    await touch('touchEnd')
+})
+
+test('a drag ends when its pane is replaced or the chart is destroyed', async t => {
+    const { page } = await createRefreshPage(t)
+    const range = () => page.evaluate(() => [...window.view.chart.range])
+    await page.mouse.move(300, 200)
+    await page.mouse.down()
+    await page.mouse.move(340, 200, { steps: 3 })
+    await page.evaluate(async () => { await window.view.chart.addPane(); await window.view.ready() })
+    const stopped = await range()
+    await page.mouse.move(440, 200, { steps: 3 })
+    assert.deepEqual(await range(), stopped)
+    assert.equal(await page.evaluate(() => window.view.chart.cursor.locked), false)
+    await page.mouse.up()
+    await page.mouse.down()
+    await page.mouse.move(400, 200, { steps: 3 })
+    assert.notDeepEqual(await range(), stopped)
+    await page.evaluate(() => window.view.chart.destroy())
+    await page.mouse.move(300, 200, { steps: 3 })
+    await page.mouse.up()
+})
+
+test('a refresh ends a line edit without moving the chart, and a pan does not add a line', async t => {
+    const { page, under, near } = await createRefreshPage(t, { line: true })
+    const range = () => page.evaluate(() => [...window.view.chart.range])
+    const pin = await page.evaluate(() => {
+        const { chart, lines } = window.view
+        const { x, y } = document.querySelector('.nvjs-grid canvas').getBoundingClientRect()
+        const { main } = chart.layout
+        // The line's hit test misses its very end.
+        return [x + main.time2x(lines[0].p1[0]) + 5, y + main.value2y(100)]
+    })
+    // Hovering and selecting the line shows its pins.
+    await page.mouse.move(pin[0], pin[1], { steps: 3 })
+    await page.mouse.move(pin[0] + 1, pin[1]) // The tool sees the previous position
+    await page.waitForTimeout(50)
+    await page.mouse.down()
+    await page.mouse.move(pin[0] + 20, pin[1] + 20, { steps: 3 })
+    const before = await range()
+    assert.equal(await page.evaluate(() => window.view.chart.meta.scrollLock), true)
+    await page.evaluate(async () => { await window.view.refresh.data(window.view.chart); await window.view.ready() })
+    await page.mouse.move(pin[0] + 120, pin[1] + 40, { steps: 3 })
+    assert.deepEqual(await range(), before)
+    await page.mouse.up()
+
+    // Refresh between the press and the first move
+    const start = await under(600)
+    await page.mouse.move(600, 60)
+    await page.mouse.down()
+    await page.evaluate(async () => { await window.view.refresh.data(window.view.chart); await window.view.ready() })
+    await page.mouse.move(650, 60, { steps: 3 })
+    await page.waitForTimeout(1100) // Longer than the hold that starts a line
+    await page.mouse.move(700, 60, { steps: 3 })
+    near(await under(700), start, 'pan')
+    await page.mouse.up()
+    assert.equal(await page.evaluate(() => window.view.lines.length), 1)
+})
+
+test('the settings window keeps unsaved edits through refreshes until its indicator is removed', async t => {
+    const { page } = await createRefreshPage(t, { charts: 2 })
+    const panel = page.locator('.nvjs-indicator-settings-panel')
+    const open = async () => {
+        await page.locator('#target-0 .nvjs-legend-line', { hasText: 'SMA' }).hover({ position: { x: 8, y: 8 } })
+        await page.locator('.nvjs-gear').click()
+    }
+    await open()
+    const input = panel.locator('input[type=number]').first()
+    await input.fill('20')
+    await page.evaluate(() => { window.openPanel = document.querySelector('.nvjs-indicator-settings-panel') })
+    const refresh = action => page.evaluate(async action => {
+        const { chart, refresh, ready } = window.view
+        if (action === 'addPane') await chart.addPane()
+        else if (action === 'peer') await refresh.data(window.instances[1])
+        else await refresh[action](chart)
+        await ready()
+    }, action)
+    for (const action of ['data', 'series', 'prepend', 'tick', 'addPane', 'peer', 'data']) {
+        await refresh(action)
+        assert.equal(await input.inputValue({ timeout: 1000 }), '20', action)
+        assert.ok(await page.evaluate(() => window.openPanel.isConnected && window.openPanel.contains(document.activeElement)), action)
+    }
+    await panel.getByRole('button', { name: 'Apply' }).click()
+    await panel.waitFor({ state: 'detached', timeout: 5000 })
+    const applied = await page.evaluate(async () => {
+        await window.view.ready()
+        const { chart } = window.view
+        const overlay = chart.hub.allOverlays().find(ov => ov.prod)
+        const expected = chart.hub.mainOv.data.slice(-20).reduce((sum, row) => sum + row[4], 0) / 20
+        return [overlay.settings.indicatorProps.length, Math.abs(overlay.data.at(-1)[1] - expected) < 1e-8]
+    })
+    assert.deepEqual(applied, [20, true])
+
+    await open()
+    await panel.waitFor()
+    await page.evaluate(async () => { await window.view.chart.removeIndicator('pane', 'sma'); await window.view.ready() })
+    assert.equal(await panel.count(), 0)
+    assert.equal(await page.locator('#target-1 .nvjs-legend-line', { hasText: 'SMA' }).count(), 1)
+})
+
+// Refreshes after which the old range or speed means something else
+const viewChanges = {
+    'to index mode': () => { const { chart, makeData } = window.view; chart.data = { ...makeData(), indexBased: true } },
+    'to time mode': () => { const { chart, makeData } = window.view; chart.data = { ...makeData(), indexBased: false } },
+    'to another series': () => {
+        const { chart, row } = window.view
+        chart.setSeries(Array.from({ length: 900 }, (_, i) => row(i + 5000)))
+    },
+    'to five minutes': () => {
+        const { chart, row } = window.view
+        chart.setSeries(Array.from({ length: 600 }, (_, i) => row(i * 5)), { resetRange: false })
+    }
+}
+
+for (const [change, apply] of Object.entries(viewChanges)) {
+    const indexBased = change === 'to time mode'
+    test(`a drag and the wheel use the new view after a refresh ${change}`, async t => {
+        const { page } = await createRefreshPage(t, { indexBased })
+        const range = () => page.evaluate(async () => {
+            await window.view.frame()
+            await window.view.frame()
+            return [...window.view.chart.range, window.view.chart.layout.main.width]
+        })
+        await page.mouse.move(300, 200)
+        await page.mouse.down()
+        await page.mouse.move(400, 200, { steps: 3 })
+        // The first move comes before the chart has a layout for the new view
+        const [start, moved] = await page.evaluate(async apply => {
+            const { chart, hold } = window.view
+            window.finishWorker = hold()
+            ;(0, eval)(`(${apply})`)()
+            while (Object.hasOwn(chart.hub, 'loadScripts')) await new Promise(resolve => setTimeout(resolve))
+            const start = [...chart.range]
+            document.querySelector('.nvjs-grid canvas').dispatchEvent(new PointerEvent('pointermove', {
+                pointerId: 1, pointerType: 'mouse', button: -1, buttons: 1, clientX: 410, clientY: 200, bubbles: true
+            }))
+            return [start, [...chart.range]]
+        }, apply.toString())
+        assert.ok(Math.abs(moved[1] - moved[0] - (start[1] - start[0])) < 1e-3 && moved[0] < start[0],
+            `first move: ${JSON.stringify({ start, moved })}`)
+        const expectPan = async (from, pixels, message) => {
+            const to = await range()
+            const pan = (from[0] - to[0]) / (from[1] - from[0]) * from[2]
+            const span = (to[1] - to[0]) / (from[1] - from[0])
+            assert.ok(Math.abs(pan - pixels) < 1 && Math.abs(span - 1) < 1e-6,
+                `${message}: ${JSON.stringify({ from, to, pan })}`)
+            return to
+        }
+        await page.mouse.move(420, 200, { steps: 2 })
+        start.push((await range())[2])
+        assert.equal(await page.evaluate(() => window.view.chart.layout.indexBased),
+            change === 'to index mode')
+        const during = await expectPan(start, 20, 'during the recalculation')
+        await page.evaluate(async () => { window.finishWorker(); await window.view.ready() })
+        await expectPan(during, 0, 'recalculated')
+        const settled = await range()
+        await page.mouse.move(450, 200, { steps: 2 })
+        const end = await expectPan(settled, 30, 'afterwards')
+        await page.mouse.up()
+        await page.mouse.wheel(0, 120)
+        const zoomed = await range()
+        assert.equal(zoomed[1], end[1])
+        const interval = await page.evaluate(() => window.view.chart.scan.interval)
+        const candles = (end[0] - zoomed[0]) / interval
+        assert.ok(Math.abs(candles) > 0 && Math.abs(candles) < 60, `zoomed ${candles} candles`)
+    })
+
+    test(`momentum stops and a pinch continues after a refresh ${change}`, { skip: browserName !== 'chromium' }, async t => {
+        const { page, context } = await createRefreshPage(t, { indexBased, touch: true })
+        const cdp = await context.newCDPSession(page)
+        const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', {
+            type, touchPoints: points.map((x, id) => ({ x, y: 200, id }))
+        })
+        await page.evaluate(apply => {
+            const { chart, frame } = window.view
+            window.stopped = new Promise(resolve => {
+                addEventListener('touchend', () => {
+                    chart.events.on('swipe:$range-update', async () => {
+                        chart.events.off('swipe')
+                        await null // After the momentum step
+                        ;(0, eval)(`(${apply})`)()
+                        await new Promise(resolve => setTimeout(resolve, 60))
+                        await frame()
+                        const before = [...chart.range]
+                        await new Promise(resolve => setTimeout(resolve, 300))
+                        resolve([before, [...chart.range]])
+                    })
+                }, { capture: true, once: true })
+            })
+        }, apply.toString())
+        await touch('touchStart', 300)
+        for (let x = 330; x <= 500; x += 34) await touch('touchMove', x)
+        await touch('touchEnd')
+        const [before, after] = await page.evaluate(() => window.stopped)
+        assert.deepEqual(after, before)
+
+        // Go back to the first view and change it again during a pinch
+        await page.evaluate(async indexBased => {
+            const { chart, makeData, row, ready } = window.view
+            chart.data = { ...makeData(), indexBased }
+            await ready()
+            chart.range = indexBased ? [400, 500] : [row(400)[0], row(500)[0]]
+            await ready()
+        }, indexBased)
+        const span = () => page.evaluate(async () => {
+            await window.view.ready()
+            return window.view.chart.range[1] - window.view.chart.range[0]
+        })
+        await touch('touchStart', 300, 500)
+        await touch('touchMove', 290, 510)
+        await touch('touchMove', 280, 520)
+        await page.evaluate(apply)
+        const pinched = await span()
+        await touch('touchMove', 270, 530)
+        const zoomed = await span()
+        assert.ok(Math.abs(zoomed / pinched - 240 / 260) < 0.02, `pinch: ${pinched} to ${zoomed}`)
+        await touch('touchEnd')
+    })
+}
+
+test('a drag does not jump when new prices resize the grid', async t => {
+    const { page } = await createRefreshPage(t)
+    const view = () => page.evaluate(() => [window.view.chart.range[0], window.view.chart.layout.main.width])
+    await page.mouse.move(300, 200)
+    await page.mouse.down()
+    await page.mouse.move(675, 200, { steps: 5 })
+    const [, width] = await view()
+    await page.evaluate(async () => {
+        const { chart, row, ready } = window.view
+        await chart.setSeries(Array.from({ length: 600 }, (_, i) => row(i).map((x, k) => k ? Math.round(x) : x)), { resetRange: false })
+        await ready()
+    })
+    const [start, resized] = await view()
+    assert.notEqual(resized, width)
+    await page.mouse.move(677, 200)
+    const [end] = await view()
+    await page.mouse.up()
+    const pixels = (start - end) / (100 * 60000) * resized
+    assert.ok(Math.abs(pixels - 2) < 0.1, `moved ${pixels} px`)
+})
+
+test('a refresh resets trackpad detection', async t => {
+    const { page } = await createRefreshPage(t)
+    const zoom = () => page.evaluate(async () => {
+        await window.view.ready()
+        const wheel = deltas => document.querySelector('.nvjs-grid canvas').dispatchEvent(
+            new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 300, clientY: 200, ...deltas }))
+        window.wheel = wheel
+        wheel({ deltaY: 4 }) // The wheel library scales by the smallest step seen
+        window.view.chart.range = [window.view.row(400)[0], window.view.row(500)[0]]
+        const before = window.view.chart.range[0]
+        wheel({ deltaY: 120 })
+        return Math.abs(before - window.view.chart.range[0])
+    })
+    const mouse = await zoom()
+    await page.evaluate(async () => {
+        const { chart, refresh, ready } = window.view
+        window.wheel({ deltaX: 4, deltaY: 4 })
+        await refresh.series(chart)
+        await ready()
+    })
+    const after = await zoom()
+    assert.ok(mouse > 0 && Math.abs(after / mouse - 1) < 0.05, `${mouse} before, ${after} after`)
+})
+
+test('the settings window closes when its script changes type', async t => {
+    const { page } = await createRefreshPage(t)
+    const panel = page.locator('.nvjs-indicator-settings-panel')
+    await page.locator('.nvjs-legend-line', { hasText: 'SMA' }).hover({ position: { x: 8, y: 8 } })
+    await page.locator('.nvjs-gear').click()
+    await panel.locator('input[type=number]').first().fill('24')
+    const update = patch => page.evaluate(async patch => {
+        await window.view.chart.updateIndicator('pane', 'sma', patch)
+        await window.view.ready()
+    }, patch)
+    await update({ props: { length: 7 } })
+    assert.equal(await panel.locator('input[type=number]').first().inputValue({ timeout: 1000 }), '24')
+    // Closed before the recalculation ends, so Apply cannot reach the new type
+    await page.evaluate(async () => {
+        const { chart, hold, frame } = window.view
+        window.finishWorker = hold()
+        window.pending = chart.updateIndicator('pane', 'sma', { type: 'BB' })
+        while (Object.hasOwn(chart.hub, 'loadScripts')) await frame()
+        await frame()
+    })
+    assert.equal(await panel.count(), 0)
+    await page.evaluate(async () => { window.finishWorker(); await window.pending; await window.view.ready() })
+    assert.equal(await panel.count(), 0)
+})
+
+test('a refresh ends a held Shift measurement without moving the chart', async t => {
+    const { page } = await createRefreshPage(t, { measure: true })
+    const range = () => page.evaluate(() => [...window.view.chart.range])
+    await page.keyboard.down('Shift')
+    await page.mouse.move(300, 200)
+    await page.mouse.down()
+    await page.mouse.move(320, 220, { steps: 3 })
+    await page.evaluate(async () => { await window.view.refresh.data(window.view.chart); await window.view.ready() })
+    const before = await range()
+    await page.mouse.move(420, 240, { steps: 3 })
+    assert.deepEqual(await range(), before)
+    await page.mouse.up()
+    await page.keyboard.up('Shift')
+    await page.mouse.down()
+    await page.mouse.move(480, 240, { steps: 3 })
+    assert.notDeepEqual(await range(), before)
+    await page.mouse.up()
+})
+
+for (const indexBased of [false, true]) {
+    test(`a drag returns to its start when the grid changes width without a refresh, index mode ${indexBased}`, async t => {
+        const { page } = await createRefreshPage(t, { indexBased })
+        // Prices lose a digit after candle 375, so panning there widens the grid.
+        const refresh = () => page.evaluate(async () => {
+            const { chart, row, ready } = window.view
+            chart.hub.mainOv.settings.precision = 5
+            await chart.setSeries(Array.from({ length: 600 }, (_, i) => {
+                const price = i < 375 ? 101000 + i % 7 : 99000 + i % 7
+                return [row(i)[0], price, price + 2, price - 2, price + 1, 10]
+            }), { resetRange: false })
+            await ready()
+        })
+        await refresh()
+        const start = await page.evaluate(() => [...window.view.chart.range])
+        const drag = async (from, to) => {
+            const widths = new Set()
+            const step = Math.sign(to - from) * 40
+            for (let x = from + step; x !== to + step; x += step) {
+                await page.mouse.move(x, 200)
+                widths.add(await page.evaluate(async () => {
+                    await window.view.frame()
+                    await window.view.frame()
+                    return window.view.chart.layout.main.width
+                }))
+            }
+            return widths.size
+        }
+        await page.mouse.move(160, 200)
+        await page.mouse.down()
+        assert.ok(await drag(160, 760) > 1, 'the width changes')
+        await drag(760, 160)
+        assert.deepEqual(await page.evaluate(() => [...window.view.chart.range]), start)
+
+        // After a refresh, too, only the refresh itself corrects the width
+        await drag(160, 200)
+        await refresh()
+        const refreshed = await page.evaluate(() => [...window.view.chart.range])
+        await drag(200, 760)
+        await drag(760, 200)
+        assert.deepEqual(await page.evaluate(() => [...window.view.chart.range]), refreshed)
+        await page.mouse.up()
+    })
+}

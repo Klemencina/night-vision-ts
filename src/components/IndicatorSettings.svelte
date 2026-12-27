@@ -8,7 +8,7 @@
     import SeClient from '../core/se/seClient'
     import { formatProp, parseProp, sameProp } from '../core/propValue'
 
-    let { props, overlay = null, paneId = null, onClose } = $props()
+    let { props, overlay = null, onClose } = $props()
     let chartId = untrack(() => props.id)
 
     let hub = DataHub.instance(chartId)
