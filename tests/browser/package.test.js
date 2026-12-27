@@ -6129,3 +6129,320 @@ test('removes canvas context listeners on destroy and remount', async t => {
         assert.deepEqual(counts, [3, 2, 1, 0])
     }
 })
+
+test('settings window values survive theme changes and full recalculations', { timeout: 90000 }, async t => {
+    // Creates a chart with one indicator and drives its settings window with the mouse.
+    async function open(t, script) {
+        const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+        page.setDefaultTimeout(5000)
+        const errors = []
+        page.on('pageerror', error => errors.push(error.message))
+        t.after(async () => {
+            await page.close()
+            assert.deepEqual(errors, [])
+        })
+        await page.goto(origin)
+        await page.waitForFunction(() => window.sampleRows)
+        await page.evaluate(async script => {
+            const { NightVision } = await import('night-vision-ts')
+            const data = window.sampleRows(120).map(row => [...row])
+            window.chart = new NightVision('chart', {
+                id: 'settings-window', width: 860, height: 480,
+                data: { panes: [{ overlays: [{ type: 'Candles', main: true, data }], scripts: [script] }] }
+            })
+            window.script = () => window.chart.data.panes[0].scripts[0]
+            // Resolves once the worker has answered everything sent before it.
+            window.settled = async () => {
+                await new Promise(resolve => setTimeout(resolve, 20))
+                await window.chart._queueData(async () => {})
+                await window.chart.se.updateScriptProps({ none: {} })
+                await new Promise(resolve => setTimeout(resolve, 20))
+            }
+            window.sma = length => {
+                const rows = window.chart.hub.mainOv.data.slice(-length)
+                return rows.reduce((sum, row) => sum + row[4], 0) / length
+            }
+            window.drawn = () => {
+                const ov = window.indicator()
+                return { value: ov.data.at(-1)[1], color: ov.props.color, precision: ov.settings.precision }
+            }
+        }, script)
+        await page.waitForFunction(() => window.indicator()?.data.length === 120)
+        const panel = page.locator('.nvjs-indicator-settings-panel')
+        const field = name => panel.locator('.nvjs-indicator-settings-prop-row')
+            .filter({ has: page.locator(`span:text-is("${name}")`) }).locator('input').last()
+        return {
+            page, field,
+            settle: () => page.evaluate(() => window.settled()),
+            theme: async back => {
+                await page.evaluate(back => { window.chart.colors = { back } }, back)
+                await page.evaluate(() => window.settled())
+            },
+            show: async () => {
+                const line = page.locator('.nvjs-legend-line').nth(1)
+                await page.mouse.move(600, 400)
+                await line.hover({ position: { x: 8, y: 8 } })
+                await line.locator('.nvjs-gear').click()
+                await panel.waitFor()
+            },
+            press: async name => {
+                await panel.locator('button', { hasText: name }).click()
+                await panel.waitFor({ state: 'detached' })
+                await page.evaluate(() => window.settled())
+            },
+            checkSma: async (length, color, step) => {
+                const result = await page.evaluate(length => ({
+                    ...window.drawn(), expected: window.sma(length)
+                }), length)
+                assert.ok(Math.abs(result.value - result.expected) < 1e-8, `${step}: ${JSON.stringify(result)}`)
+                assert.equal(result.color, color, step)
+            }
+        }
+    }
+
+    await t.test('keeps an applied color and length until the app changes them', async t => {
+        const { page, field, theme, show, press, settle, checkSma } =
+            await open(t, { type: 'SMA', props: { length: 5, color: '#ff0000' } })
+        const precision = (await page.evaluate(() => window.drawn())).precision
+        await show()
+        await field('length').fill('20')
+        await field('color').fill('#00ff00')
+        await press('Apply')
+        await checkSma(20, '#00ff00', 'apply')
+        assert.equal((await page.evaluate(() => window.drawn())).precision, precision)
+        await theme('#101020')
+        await checkSma(20, '#00ff00', 'theme')
+
+        const steps = {
+            'update full': () => { window.chart.update('full') },
+            'same script object': () => {
+                const pane = window.chart.data.panes[0]
+                window.chart.data = { panes: [{
+                    overlays: pane.overlays.filter(ov => !ov.prod), scripts: pane.scripts
+                }] }
+            },
+            setSeries: () => window.chart.setSeries(window.sampleRows(150)),
+            prependSeries: () => window.chart.prependSeries(window.sampleRows(30, 1704067200000 - 30 * 60000)),
+            addPane: () => window.chart.addPane(),
+            batch: () => window.chart.batch(batch => { batch.addPane() }),
+            state: async () => {
+                const state = JSON.parse(JSON.stringify(await window.chart.exportState({ includeData: true })))
+                window.chart.data = { panes: [] }
+                await window.chart.importState(state)
+            }
+        }
+        for (const [name, step] of Object.entries(steps)) {
+            await page.evaluate(step)
+            await settle()
+            await checkSma(20, '#00ff00', name)
+        }
+        assert.deepEqual(await page.evaluate(() => window.script().props), { length: 20, color: '#00ff00' })
+
+        // Cancel drops the edit, also after a theme change.
+        await show()
+        assert.equal(await field('length').inputValue(), '20')
+        await field('length').fill('9')
+        await press('Cancel')
+        await theme('#201010')
+        await checkSma(20, '#00ff00', 'cancel')
+
+        // Values set by the app later win, and the window shows them.
+        await page.evaluate(() => window.chart.updateIndicator(0, 0, { props: { length: 7 } }))
+        await theme('#102010')
+        await checkSma(7, '#00ff00', 'updateIndicator')
+        await show()
+        assert.equal(await field('length').inputValue(), '7')
+        assert.equal(await field('color').inputValue(), '#00ff00')
+        await press('Cancel')
+        await page.evaluate(() => {
+            const pane = window.chart.data.panes[0]
+            window.chart.data = { panes: [{ overlays: pane.overlays,
+                scripts: [{ type: 'SMA', props: { color: '#0000ff' } }] }] }
+        })
+        await settle()
+        await checkSma(12, '#0000ff', 'new data')
+        await show()
+        assert.equal(await field('length').inputValue(), '12')
+        assert.equal(await field('color').inputValue(), '#0000ff')
+        await press('Cancel')
+    })
+
+    await t.test('changes only edited values when the app replaces the script meanwhile', async t => {
+        const shared = { type: 'SMA', props: { length: 5, color: '#ff0000' } }
+        const { page, field, theme, show, checkSma } = await open(t, shared)
+        await page.evaluate(() => { window.original = window.script().props })
+        await show()
+        await field('color').fill('#00ff00')
+        // Recalculation closes the window, so press Apply before it finishes.
+        await page.evaluate(async () => {
+            const { overlays, scripts } = window.chart.data.panes[0]
+            window.chart.data = { panes: [{ overlays, scripts: [{ ...scripts[0], props: { length: 9, color: '#ff0000' } }] }] }
+            document.querySelector('.nvjs-indicator-settings-btn-primary').click()
+            await window.settled()
+        })
+        await checkSma(9, '#00ff00', 'apply')
+        await theme('#101020')
+        await checkSma(9, '#00ff00', 'theme')
+        // Props objects can be shared between charts by the app.
+        assert.deepEqual(await page.evaluate(() => window.original), shared.props)
+    })
+
+    await t.test('stores numbers and booleans with their own type', async t => {
+        const { page, field, theme, show, press } = await open(t, { type: 'Stoch' })
+        await show()
+        await field('paramK').fill('30')
+        await field('smooth').fill('')
+        await press('Apply')
+        const applied = await page.evaluate(() => window.drawn().value)
+        await theme('#101020')
+        assert.deepEqual(await page.evaluate(() => window.script().props), { paramK: 30 })
+        assert.equal(await page.evaluate(() => window.drawn().value), applied)
+        await show()
+        assert.equal(await field('paramK').inputValue(), '30')
+        assert.equal(await field('smooth').inputValue(), '3')
+        await press('Cancel')
+        await page.evaluate(() => window.chart.data = { panes: [{
+            overlays: window.chart.data.panes[0].overlays.filter(ov => !ov.prod), scripts: [{ type: 'KC' }]
+        }] })
+        await page.evaluate(() => window.settled())
+        await show()
+        await field('trueRange').fill('false')
+        await field('length').fill('')
+        await press('Apply')
+        assert.deepEqual(await page.evaluate(() => window.script().props), { trueRange: false })
+        // An unfinished number must not make the layout impossible to save.
+        await page.evaluate(() => window.chart.exportState())
+    })
+
+    await t.test('keeps list props as lists', async t => {
+        const colors = ['#ff0000', '#00ff00']
+        const { page, field, theme, show, press } = await open(t, { type: 'Ribbon', props: { colors, number: 2 } })
+        const stored = () => page.evaluate(() => [window.script().props.colors, window.indicator().props.colors])
+        await show()
+        assert.equal(await field('colors').inputValue(), '#ff0000,#00ff00')
+        await field('number').fill('3')
+        await press('Apply')
+        assert.deepEqual(await stored(), [colors, colors])
+        await show()
+        await field('colors').fill('rgba(0, 0, 255, 1), #00ff00')
+        await press('Apply')
+        const changed = ['rgba(0, 0, 255, 1)', '#00ff00']
+        assert.deepEqual(await stored(), [changed, changed])
+        await theme('#101020')
+        assert.deepEqual(await stored(), [changed, changed])
+        await page.evaluate(async () => window.chart.importState(await window.chart.exportState()))
+        await page.evaluate(() => window.settled())
+        assert.deepEqual(await stored(), [changed, changed])
+        await show()
+        for (const bad of ['#0000f,#00ff00', 'inherit', 'var(--missing),red', '[1e999]']) {
+            await field('colors').fill(bad)
+            await press('Apply')
+            assert.deepEqual(await stored(), [changed, changed], bad)
+            await show()
+        }
+        await field('colors').fill('red,blue')
+        await press('Apply')
+        await show()
+        await field('colors').fill('#0000f,blue')
+        await press('Apply')
+        assert.deepEqual(await stored(), [['red', 'blue'], ['red', 'blue']])
+        await page.evaluate(() => window.chart.exportState())
+        // The default is a list too, although its metadata is source text.
+        await page.evaluate(() => window.chart.data = { panes: [{
+            overlays: window.chart.data.panes[0].overlays.filter(ov => !ov.prod), scripts: [{ type: 'Ribbon' }]
+        }] })
+        await page.evaluate(() => window.settled())
+        await show()
+        await field('colors').fill('#0000ff')
+        await press('Apply')
+        await theme('#201010')
+        assert.deepEqual(await stored(), [['#0000ff'], ['#0000ff']])
+    })
+
+    await t.test('rejects values of the wrong type', async t => {
+        const { page, field, theme, show, press } = await open(t, { type: 'Stoch', props: { paramK: 20 } })
+        const before = await page.evaluate(() => window.drawn().value)
+        await show()
+        await field('paramK').fill('abc')
+        await field('paramD').fill('x')
+        await field('kColor').fill('#00f0f')
+        await press('Apply')
+        assert.deepEqual(await page.evaluate(() => window.script().props), { paramK: 20 })
+        assert.equal(await page.evaluate(() => window.drawn().value), before)
+        await theme('#101020')
+        assert.equal(await page.evaluate(() => window.drawn().value), before)
+        assert.ok(Number.isFinite(before))
+    })
+
+    await t.test('writes nothing without an effective edit', async t => {
+        const { page, field, show, press, checkSma } =
+            await open(t, { type: 'SMA', props: { length: 5, color: '#ff0000' } })
+        await page.evaluate(() => {
+            window.held = window.script().props
+            window.settings = window.script().settings
+        })
+        for (const values of [[], ['9', '5'], ['']]) {
+            await show()
+            for (const value of values) await field('length').fill(value)
+            await press('Apply')
+        }
+        assert.deepEqual(await page.evaluate(() => [
+            window.script().props === window.held, window.script().settings === window.settings,
+            window.script().settings
+        ]), [true, true, {}])
+        await page.evaluate(async () => {
+            window.held.length = 7
+            window.chart.update('full')
+            await window.settled()
+        })
+        await checkSma(7, '#ff0000', 'held props')
+    })
+
+    await t.test('leaves another chart with the same props object alone', async t => {
+        const { page, field, theme, show, press, checkSma } =
+            await open(t, { type: 'SMA', props: { length: 5, color: '#ff0000' } })
+        const other = () => page.evaluate(() => {
+            const ov = window.other.hub.allOverlays().find(ov => ov.prod)
+            return { rows: ov?.data.length, first: ov?.data.findIndex(row => Number.isFinite(row[1])),
+                color: ov?.props.color, props: window.other.data.panes[0].scripts[0].props }
+        })
+        await page.evaluate(async () => {
+            const { NightVision } = await import('night-vision-ts')
+            const target = document.body.appendChild(document.createElement('div'))
+            window.other = new NightVision(target, {
+                id: 'other', width: 400, height: 200,
+                data: { panes: [{ overlays: [{ type: 'Candles', main: true, data: window.sampleRows(120) }],
+                    scripts: [{ type: 'SMA', props: window.script().props }] }] }
+            })
+        })
+        await page.waitForFunction(() => window.other.hub.allOverlays().some(ov => ov.prod && ov.data.length === 120))
+        const before = await other()
+        await show()
+        await field('length').fill('20')
+        await field('color').fill('#00ff00')
+        await press('Apply')
+        await theme('#101020')
+        await checkSma(20, '#00ff00', 'theme')
+        await page.evaluate(async () => {
+            window.other.update('full')
+            await new Promise(resolve => setTimeout(resolve, 300))
+        })
+        assert.deepEqual(await other(), before)
+        assert.deepEqual(before.props, { length: 5, color: '#ff0000' })
+        await page.evaluate(() => window.other.destroy())
+    })
+
+    await t.test('draws older saved layouts as before and shows the drawn values', async t => {
+        const { field, theme, show, press, checkSma } = await open(t, {
+            type: 'SMA', props: { length: 5, color: '#ff0000' },
+            settings: { indicatorProps: { length: 30, color: '#0000ff' } }
+        })
+        await checkSma(5, '#ff0000', 'load')
+        await show()
+        assert.equal(await field('length').inputValue(), '5')
+        assert.equal(await field('color').inputValue(), '#ff0000')
+        await press('Apply')
+        await theme('#101020')
+        await checkSma(5, '#ff0000', 'theme')
+    })
+})

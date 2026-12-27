@@ -6,6 +6,7 @@
     import DataHub from '../core/dataHub'
     import Scripts from '../core/scripts'
     import SeClient from '../core/se/seClient'
+    import { formatProp, parseProp, sameProp } from '../core/propValue'
 
     let { props, overlay = null, paneId = null, onClose } = $props()
     let chartId = untrack(() => props.id)
@@ -14,10 +15,12 @@
     let scripts = Scripts.instance(chartId)
     let seClient = SeClient.instance(chartId)
 
-    // Script reference
-    let script = $state(null)
+    // Script reference. A deep $state proxy would keep writes away from chart data.
+    let script = $state.raw(null)
     let scriptProps = $state({})
     let propsMeta = $state([])
+    let shown = {} // Values when the window opened
+    let edits = {} // Values changed by the user, as entered
     let showFixedRangeHint = $derived(scriptProps.fixedMin != null && scriptProps.fixedMax != null)
 
     onMount(() => {
@@ -86,22 +89,17 @@
             propsMeta = iScript.propsMeta
         }
 
-        // Initialize script props with defaults from metadata if not set
-        const storedProps =
-            script.settings?.indicatorProps || overlay?.settings?.indicatorProps || {}
-        const baseProps = {
-            ...(overlay?.props || {}),
-            ...(script.props || {}),
-            ...storedProps
-        }
-        scriptProps = { ...baseProps }
+        // Show the values used for calculation. settings.indicatorProps is only
+        // a copy of the last applied values and can be older than script.props.
+        shown = { ...(overlay?.props || {}), ...(script.props || {}) }
 
         // Ensure all props from metadata have values
         for (const meta of propsMeta) {
-            if (!(meta.name in scriptProps)) {
-                scriptProps[meta.name] = meta.def
+            if (!(meta.name in shown)) {
+                shown[meta.name] = meta.def
             }
         }
+        scriptProps = { ...shown }
 
         return true
     }
@@ -116,23 +114,56 @@
         }
     }
 
+    function edit(name, value) {
+        scriptProps[name] = value
+        edits[name] = value
+    }
+
     async function onApply() {
         if (!script) return
 
-        // Update script props
-        script.props = { ...scriptProps }
-        script.settings = script.settings || {}
-        script.settings.indicatorProps = { ...scriptProps }
+        // The app may have replaced the script while the window was open
+        const target = hub
+            .panes()
+            .flatMap(pane => pane.scripts || [])
+            .find(s => s.uuid === script.uuid)
+        const nextProps = { ...(target || script).props }
+
+        // Metadata defaults can be unevaluated code, e.g. "autoPrec()".
+        // Store only what the user changed.
+        let changed = false
+        for (const meta of propsMeta) {
+            const { name, def } = meta
+            if (!(name in edits)) continue
+            const current = nextProps[name] ?? (shown[name] === def ? undefined : shown[name])
+            const value = parseProp(edits[name], current, meta)
+            if (value === undefined) continue
+            if (sameProp(shown[name], value) || sameProp(nextProps[name], value)) continue
+            changed = true
+            nextProps[name] = value
+            // Other names would hide later changes made by the app
+            if (overlay?.props && name in overlay.props) overlay.props[name] = value
+        }
+
+        // The app can still hold the current props object, so leave it in place
+        if (!changed) {
+            onCloseClick()
+            return
+        }
+
+        if (target) {
+            // Full recalculations read script.props
+            target.props = nextProps
+            target.settings = { ...target.settings, indicatorProps: { ...nextProps } }
+        }
         if (overlay) {
-            overlay.props = overlay.props || {}
-            Object.assign(overlay.props, scriptProps)
             overlay.settings = overlay.settings || {}
-            overlay.settings.indicatorProps = { ...scriptProps }
+            overlay.settings.indicatorProps = { ...nextProps }
         }
 
         // Send update to worker
         const delta = {
-            [script.uuid]: scriptProps
+            [script.uuid]: nextProps
         }
         await seClient.updateScriptProps(delta)
 
@@ -334,13 +365,14 @@
                                         <input
                                             type="color"
                                             value={scriptProps[meta.name] || meta.def}
-                                            oninput={e => (scriptProps[meta.name] = e.target.value)}
+                                            oninput={e => edit(meta.name, e.target.value)}
                                             style="width: 40px; height: 28px; padding: 0; border: none; background: none; cursor: pointer;"
                                         />
                                         <input
                                             type="text"
                                             value={scriptProps[meta.name] || meta.def}
-                                            oninput={e => (scriptProps[meta.name] = e.target.value)}
+                                            oninput={e =>
+                                                edit(meta.name, e.target.value || meta.def)}
                                             style={inputStyle}
                                         />
                                     </div>
@@ -349,17 +381,19 @@
                                         type="number"
                                         value={scriptProps[meta.name] ?? meta.def}
                                         oninput={e =>
-                                            (scriptProps[meta.name] =
+                                            edit(
+                                                meta.name,
                                                 meta.type === 'integer'
                                                     ? parseInt(e.target.value)
-                                                    : parseFloat(e.target.value))}
+                                                    : parseFloat(e.target.value)
+                                            )}
                                         style={inputStyle}
                                     />
                                 {:else}
                                     <input
                                         type="text"
-                                        value={scriptProps[meta.name] ?? meta.def}
-                                        oninput={e => (scriptProps[meta.name] = e.target.value)}
+                                        value={formatProp(scriptProps[meta.name] ?? meta.def)}
+                                        oninput={e => edit(meta.name, e.target.value)}
                                         style={inputStyle}
                                     />
                                 {/if}
