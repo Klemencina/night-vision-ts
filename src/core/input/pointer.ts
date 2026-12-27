@@ -59,12 +59,14 @@ interface Drug {
     y_r?: number[]
     B: number
     t0: number
+    dx?: number // Distance applied so far, px
     recentMoves: { t: number; x: number }[]
 }
 
 interface Pinch {
     t: number
     r: number[]
+    scale?: number // Scale applied so far
 }
 
 interface Cursor {
@@ -164,6 +166,46 @@ export default class Input {
         await this.listeners(generation)
         if (this.disposed || generation !== this.setupGeneration) return
         this.mouseEvents('addEventListener')
+    }
+
+    // The grid rebuilt its layers on the same canvas. Keep listeners and gestures.
+    refresh(props: Props): void {
+        if (this.disposed || !this.props) return
+        this.props = props
+        this.interval = props.interval
+        this.replaceRange(props.range)
+    }
+
+    // The chart replaced its range array. Gestures continue from the new view:
+    // moved by `shift` when candles got new indices, or reset to another range.
+    replaceRange(range: number[], shift?: number): void {
+        if (this.disposed || !this.range || range === this.range) return
+        const { drug, pinch } = this
+        if (!range.length) {
+            // No data left to move
+            this.fade?.stop()
+            this.drug = this.pinch = null
+            return
+        }
+        if (shift !== undefined) {
+            for (const gesture of [drug, pinch]) {
+                if (gesture) gesture.r = gesture.r.map(x => x + shift)
+            }
+        } else {
+            const t = range[1] - range[0]
+            if (drug) {
+                const dt = (t * (drug.dx ?? 0)) / this.layout.width
+                drug.t = t
+                drug.r = [range[0] - dt, range[1] - dt]
+            }
+            if (pinch) {
+                const scale = pinch.scale ?? 1
+                const d = (t * scale - t) * 0.5
+                pinch.t = t * scale
+                pinch.r = [range[0] - d, range[1] + d]
+            }
+        }
+        this.range = range
     }
 
     mouseEvents(cmd: 'addEventListener' | 'removeEventListener'): void {
@@ -539,7 +581,8 @@ export default class Input {
     mousedrag(x: number, y: number, deferChange = false): boolean {
         if (this.meta.scrollLock) return false
 
-        let dt = (this.drug!.t * (this.drug!.x - x)) / this.layout.width
+        let dx = (this.drug!.dx = this.drug!.x - x)
+        let dt = (this.drug!.t * dx) / this.layout.width
         let d$ = this.layout.$hi - this.layout.$lo
         d$ *= (this.drug!.y - y) / this.layout.height
         let offset = this.drug!.o + d$
@@ -580,6 +623,7 @@ export default class Input {
         if (scale > 1 && data.length <= this.MIN_ZOOM) return false
         if (scale < 1 && data.length > this.MAX_ZOOM) return false
 
+        this.pinch!.scale = scale
         let t = this.pinch!.t
         let nt = (t * 1) / scale
 

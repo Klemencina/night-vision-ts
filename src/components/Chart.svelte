@@ -14,6 +14,7 @@
     import Pane from './Pane.svelte'
     import Botbar from './Botbar.svelte'
     import NoDataStub from './NoDataStub.svelte'
+    import IndicatorSettings from './IndicatorSettings.svelte'
 
     let { props = {} } = $props()
     let chartId = untrack(() => props.id)
@@ -69,6 +70,9 @@
     let chartRR = $state(0)
     let renderedPaneIds = ''
     let layout = $state.raw(null)
+    // Overlay of the open settings window. Kept here because a data refresh
+    // rebuilds the legend, and new panes rebuild everything below.
+    let settingsOverlay = $state.raw(null)
 
     let updateRaf = null
     let initialization = Promise.resolve()
@@ -98,6 +102,7 @@
         events.on('chart:update-layout', update)
         events.on('chart:update-crosshair', () => update({ layout: false, cursorOnly: true }, false))
         events.on('chart:full-update', fullUpdate)
+        events.on('chart:open-settings', overlay => (settingsOverlay = overlay))
         return () => {
             // Clean-up event listeners on 'chart' component
             events.off('chart')
@@ -296,6 +301,7 @@
         if (updateHash) scan.updatePanesHash()
 
         if (needsLayout) {
+            if (settingsOverlay) refreshSettings()
             // Pane components own positional event subscriptions and grid resources.
             // Recreate them when panes change or a different pane becomes main.
             const paneIds = JSON.stringify([hub.mainPaneId, hub.panes().map(pane => pane.uuid)])
@@ -322,11 +328,22 @@
         if (emit) events.emit('$chart-update')
     }
 
+    // Follow the indicator to its new overlay, or close the window without it.
+    // During a recalculation the script can exist without an overlay.
+    function refreshSettings() {
+        const { prod } = settingsOverlay
+        const current = hub.allOverlays().find(ov => ov.prod === prod)
+        if (current) settingsOverlay = current
+        else if (!hub.panes().some(pane => pane.scripts?.some(s => s.uuid === prod))) {
+            settingsOverlay = null
+        }
+    }
+
     // Refresh overlay instances and layout while preserving indicator history.
     export function refreshPresentation(opt = {}) {
         if (disposed) return
         if (opt.resetRange) {
-            rangeUpdate(scan.defaultRange())
+            replaceRange(scan.defaultRange())
             hub.updateRange(range)
         }
         // Overlay constructors can capture props and register metadata.
@@ -346,10 +363,10 @@
         timeFrame = scan.getTimeframe()
         let ibc = scan.ibMode !== prevIbMode
         if (!range.length || opt.resetRange || ibc) {
-            rangeUpdate(scan.defaultRange())
+            replaceRange(scan.defaultRange())
         }
         // History prepends shift bar indices while keeping the same candles visible.
-        if (opt.range) rangeUpdate(opt.range)
+        if (opt.range) replaceRange(opt.range, opt.range[0] - range[0])
         scan.calcIndexOffsets()
         hub.calcSubset(range)
         hub.init(hub.data)
@@ -376,6 +393,12 @@
         range = $range
         chartProps.range = range // Instant update
     }
+
+    // Pointers hold the range array and may be in the middle of a drag
+    function replaceRange($range, shift) {
+        rangeUpdate($range)
+        events.emit('replace-range', { range: $range, shift })
+    }
 </script>
 
 {#key chartRR}
@@ -396,6 +419,15 @@
         {/if}
     </div>
 {/key}
+{#if settingsOverlay}
+    {#key settingsOverlay.prod}
+        <IndicatorSettings
+            props={chartProps}
+            overlay={settingsOverlay}
+            onClose={() => (settingsOverlay = null)}
+        />
+    {/key}
+{/if}
 
 <style>
 </style>
