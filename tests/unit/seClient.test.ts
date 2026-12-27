@@ -126,7 +126,7 @@ describe('script overlay reconciliation', () => {
         }])
         expect(pane.overlays[1]).not.toBe(original)
         expect(calcSubset).toHaveBeenCalledOnce()
-        expect(update).toHaveBeenLastCalledWith()
+        expect(update).toHaveBeenLastCalledWith('layout', { refreshCursor: true })
     })
 
     it('removes one producer from every pane while retaining other outputs and authored overlays', () => {
