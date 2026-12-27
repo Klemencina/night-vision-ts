@@ -28,6 +28,11 @@ export function checkScripts(scripts: { type: string }[]): void {
     onlyBuiltIns &&= scripts.every(x => builtIns.has(x.type))
 }
 
+/** No custom indicator has been on the chart so far */
+export function onlyShippedScripts(): boolean {
+    return onlyBuiltIns
+}
+
 /** Start or (without rows) finish a historical calculation */
 export function setHistory(rows?: number[][], start = 0): void {
     active = rows && onlyBuiltIns ? new HistoryWindows(rows, start) : null
@@ -49,7 +54,9 @@ export function installFastScan(type: string, length: unknown, std: ScriptStd): 
     std.stdev = function (src, len, _id) {
         const dev = windows(src, len)?.dev(std.se.iter, len)
         if (dev === undefined) return stdev.call(this, src, len, _id)
-        return this.ts(dev, this._tsid(_id, `stdev(${len})`), src.__tf__)
+        const id = this._tsid(_id, `stdev(${len})`)
+        this.sma(src, len, id) // Keeps the same series as stdev()
+        return this.ts(dev, id, src.__tf__)
     }
 }
 

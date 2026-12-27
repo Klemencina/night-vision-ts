@@ -7,7 +7,8 @@ const REWRITE = '\n[UPDATE]\nif (iter % 20 === 10) close[5] = 777\n'
 
 let seed: number
 const random = () => (seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32
-const candle = (i: number, close: any) => [i * 60000, close, close, close, close, i % 7]
+// Text as an opening price leaves the calculation to these windows, not to columns.ts
+const candle = (i: number, close: any) => [i * 60000, String(close), close, close, close, i % 7]
 const candles = (n: number, price: (i: number) => any = random) =>
     Array.from({ length: n }, (_, i) => candle(i, price(i)))
 
