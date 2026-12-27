@@ -2232,3 +2232,41 @@ for (const density of [1.25, 2]) {
         assert.deepEqual(result, { grids: 2, moving: true, hidden: true, clippedAtEdge: true })
     })
 }
+
+test('worker tracks extrema history once per window', async t => {
+    const page = await openChartPage(t)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const chart = new NightVision('chart', {
+            width: 900,
+            height: 500,
+            scripts: [
+                {
+                    code: `// Navy ~ 0.2-lite
+[INDICATOR name=Extrema, version=1.0.0]
+[UPDATE]
+let source = [1, 4, 4, -2]
+let reads = 0
+Object.defineProperty(source, '__id__', { get() { reads++; return 'source' } })
+let top = highest(source, 200)[0]
+source[2] = 8
+let offsetHigh = highestbars(source, 200)[0]
+let bottom = lowest(source, 200)[0]
+let offsetLow = lowestbars(source, 200)[0]
+Spline([top, offsetHigh, bottom, offsetLow, reads])
+`
+                }
+            ],
+            data: { panes: [{ overlays: [{ type: 'Candles', data: window.sampleRows() }] }] }
+        })
+        await chart.addIndicator(0, { type: 'Extrema' })
+        const row = chart.hub
+            .allOverlays()
+            .find(overlay => overlay.prod)
+            .data.at(-1)
+        chart.destroy()
+        return row.slice(1)
+    })
+    assert.deepEqual(result.slice(0, 4), [4, -2, -2, -3])
+    assert.ok(result[4] <= 4)
+})
