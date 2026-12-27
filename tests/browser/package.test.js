@@ -1,22 +1,39 @@
 import assert from 'node:assert/strict'
+
 import { after, before, test } from 'node:test'
+
 import { execFileSync } from 'node:child_process'
+
 import { once } from 'node:events'
+
 import { existsSync } from 'node:fs'
+
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+
 import { createServer } from 'node:http'
+
 import { tmpdir } from 'node:os'
+
 import { dirname, join, resolve, sep } from 'node:path'
+
 import { fileURLToPath } from 'node:url'
+
 import { chromium, firefox, webkit } from 'playwright'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+
 const browserName = process.env.NIGHT_VISION_BROWSER || 'chromium'
+
 const browserType = { chromium, firefox, webkit }[browserName]
+
 if (!browserType) throw new Error(`Unsupported browser: ${browserName}`)
+
 let temporary
+
 let server
+
 let browser
+
 let origin
 
 before(
@@ -2983,4 +3000,46 @@ Spline([top, offsetHigh, bottom, offsetLow, reads])
     })
     assert.deepEqual(result.slice(0, 4), [4, -2, -2, -3])
     assert.ok(result[4] <= 4)
+})
+
+test('autoPrec rechecks live prices without converting unchanged numbers on every bar', async t => {
+    const page = await browser.newPage()
+    t.after(() => page.close())
+    await page.goto(origin)
+    const result = await page.evaluate(async () => {
+        const { NightVision } = await import('night-vision-ts')
+        const code = `// Navy ~ 0.2-lite
+[INDICATOR name=Digits, version=1.0.0]
+[UPDATE]
+let calls = 0
+const original = Number.prototype.toString
+Number.prototype.toString = function() {
+    calls++
+    return original.call(this)
+}
+let digits
+try {
+    digits = autoPrec()
+} finally {
+    Number.prototype.toString = original
+}
+Spline([digits, calls], {})
+`
+        const data = window.sampleRows()
+        const chart = new NightVision('chart', {
+            scripts: [{ code }],
+            data: { panes: [{
+                overlays: [{ type: 'Candles', main: true, data }],
+                scripts: [{ type: 'Digits' }]
+            }] }
+        })
+        await chart.exportState()
+        const last = () => chart.hub.allOverlays().find(o => o.prod).data.at(-1).slice(1)
+        const history = last()
+        const row = [...data.at(-1)]
+        row[4] += 0.125
+        await chart.updateCandle(row)
+        return [history, last()]
+    })
+    assert.deepEqual(result, [[0, 0], [3, 1]])
 })

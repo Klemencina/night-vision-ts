@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ScriptStd from '../../src/core/se/script_std'
+import Utils from '../../src/stuff/utils'
 import se from '../../src/core/se/script_engine'
 import Sampler from '../../src/core/se/sampler'
 import TS from '../../src/core/se/script_ts'
@@ -141,5 +143,46 @@ describe('indicator streaming', () => {
         se.update([candle(200)], { data: { id: 'derived-tick' } })
         expect(output().at(-1)).toEqual([12300000, 201, 181.5, 141, 175])
         expect(lengths()).toEqual({ hl2: 5, hlc3: 40, ohlc4: 65, close5m: 11 })
+    })
+})
+
+describe('autoPrec', () => {
+    const precision = () => ScriptStd.prototype.autoPrec()
+
+    it('only converts changed numeric cells and drops prices outside the window', () => {
+        const rows = Array.from({ length: 100 }, (_, i) => candle(i))
+        se.data.ohlcv.data = rows
+        rows[0][1] = 1.12345
+        expect(precision()).toBe(5)
+        const convert = vi.spyOn(Utils, 'numberLR')
+        try {
+            expect(precision()).toBe(5)
+            expect(convert).not.toHaveBeenCalled()
+            rows[50][4] = 1.125
+            expect(precision()).toBe(5)
+            expect(convert).toHaveBeenCalledTimes(1)
+            rows.push(candle(100))
+            expect(precision()).toBe(3)
+        } finally {
+            convert.mockRestore()
+        }
+    })
+
+    it('uses the original decimal count across dataset replacements and mixed cells', () => {
+        const values = [
+            NaN, null, undefined, '1.2300', -0, 0, Number.MIN_VALUE, 1.23e-20, 1.23e30, Infinity
+        ]
+        for (const value of values) {
+            se.data.ohlcv.data = [[0, value as number]]
+            const expected = Utils.numberLR(value as number)[1]
+            expect(precision()).toBe(expected)
+            expect(precision()).toBe(expected)
+        }
+        const cell = { toString: vi.fn().mockReturnValueOnce('1.25').mockReturnValue('1.5') }
+        se.data.ohlcv.data = [[0, cell as unknown as number]]
+        expect(precision()).toBe(2)
+        expect(precision()).toBe(1)
+        se.data.ohlcv.data = []
+        expect(precision()).toBe(0)
     })
 })

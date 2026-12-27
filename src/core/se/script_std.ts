@@ -10,6 +10,11 @@ import View from './view'
 
 const BUF_INC = 5
 
+// One entry per OHLC cell in the autoPrec window, shared by scripts in this worker.
+const PREC_ROWS = 100
+const prices = new Float64Array(PREC_ROWS * 4)
+const decimals = new Uint16Array(PREC_ROWS * 4)
+
 // TimeSeries type - array with special properties
 export interface TimeSeries extends Array<number> {
     __id__: string
@@ -125,12 +130,22 @@ export default class ScriptStd {
         if (!se.data.ohlcv) return undefined
         let data = se.data.ohlcv.data as number[][]
         let len = data.length
-        let i0 = Math.max(0, len - 100)
+        let i0 = Math.max(0, len - PREC_ROWS)
+        let slot = 0
         let max = 0
         for (var i = i0; i < len; i++) {
             let p = data[i]
-            for (var k = 1; k < 5; k++) {
-                let r = Utils.numberLR(p[k])[1]
+            for (var k = 1; k < 5; k++, slot++) {
+                // Prices can change in place between calls, even on historical bars.
+                const value = p[k]
+                let r = decimals[slot]
+                if (typeof value !== 'number') {
+                    r = Utils.numberLR(value)[1]
+                } else if (!Object.is(value, prices[slot])) {
+                    r = Utils.numberLR(value)[1]
+                    prices[slot] = value
+                    decimals[slot] = r
+                }
                 if (r > max) max = r
             }
         }
