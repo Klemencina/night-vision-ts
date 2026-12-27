@@ -212,6 +212,16 @@ describe('columns give the results & buffers of the original loop', { timeout: 6
         await check([['Ichimoku', { displacement: 1 }]], candles(300, change))
     })
 
+    it('for a block that ends at a time of -0', async () => {
+        // The clock of the sampled series stays there, as the last candle comes too early
+        const rows = candles(129, (x, i) => set(0, i < 127 ? i - 127 : i === 127 ? -0 : 0.5)(x))
+        const used = watch()
+        await both(x => x.run([['Ichimoku']], rows, { tf: 1 }))
+        expect(used.size).toBe(1)
+        const clocks = Object.values<any>(fast.se.map.Ichimoku0.env.tss).flatMap(x => x.__t0__ ?? [])
+        expect(clocks).toEqual([0, 0, 0])
+    })
+
     it('for every length of a short history', async () => {
         const rows = candles(135)
         for (let n = 0; n <= 135; n++) {
@@ -396,11 +406,12 @@ describe('kernels are used only for the code they repeat', { timeout: 60000 }, (
     it('covers the expected indicators', () => {
         const covered = Object.keys(kernels.default)
         const why = 'A shipped indicator without a kernel makes charts with it slow. Add one, or list it here'
-        expect(covered, why).toEqual(['ATR', 'BB', 'EMA', 'MACD', 'RSI', 'SMA', 'Stoch'])
-        expect(types.filter(x => !covered.includes(x)).sort(), why).toEqual([
-            'ALMA', 'ATRp', 'BBW', 'CCI', 'CMO', 'COG', 'DMI', 'HMA', 'Ichimoku', 'KC', 'KCW', 'MFI',
-            'MOM', 'ROC', 'Ribbon', 'SAR', 'SWMA', 'TSI', 'VWMA', 'WilliamsR'
+        expect(covered.sort(), why).toEqual([
+            'ALMA', 'ATR', 'ATRp', 'BB', 'BBW', 'CCI', 'CMO', 'COG', 'DMI', 'EMA', 'HMA', 'Ichimoku',
+            'KC', 'KCW', 'MACD', 'MFI', 'MOM', 'ROC', 'RSI', 'Ribbon', 'SAR', 'SMA', 'SWMA', 'Stoch',
+            'TSI', 'VWMA', 'WilliamsR'
         ])
+        expect(types.filter(x => !covered.includes(x)), why).toEqual([])
         expect(Object.keys(kernels.SOURCES).sort()).toEqual([...types].sort())
     })
 
@@ -452,22 +463,51 @@ describe('kernels are used only for the code they repeat', { timeout: 60000 }, (
             _index_tracking: ['cacdea676763', 'd9077fbb2fae'],
             _i: '5eaa4caa364e',
             _tsid: 'd0497f867fc0',
+            add: 'f1483f72739b',
+            alma: '0a5a9ba6486d',
             atr: '846097bc3118',
+            avg: '619c73a93b4e',
             bb: '0ab4e2edc66e',
+            bbw: 'a13b2072c390',
+            cci: '0f9f109046d6',
             change: '6c8bd82f8fee',
+            cmo: '5c0d5c4f73d3',
+            cog: 'bab9aee7d2e9',
+            constructor: 'ff201efd3587',
+            dev: 'aed7b82401ec',
+            div: '208985c26207',
+            dmi: '18738d7d5fc2',
             ema: 'e2682cb74d2e',
             highest: ['b8f5e5910e0d', '64e8beb0d6ba'],
+            hma: '715af85c8d51',
+            kc: '5db76bb1b89f',
+            kcw: '8408dc32c982',
             lowest: ['3423d5ed70ad', 'b31540169a87'],
             macd: 'f2713f4a6148',
+            mfi: '0af11e33bf58',
+            mom: '85020ebbbe7c',
+            mult: 'fbb0947c4caf',
             na: 'bc7fb839b798',
+            neg: '82457366d9ba',
             nz: '0566d287127b',
+            offset: '728edc195791',
             rma: 'a99257e5cad5',
+            roc: 'f87c8f405a7e',
             rsi: 'cb66915fd378',
+            sar: 'e723a59ff4e7',
             sma: 'c843d3ef79a6',
             stdev: '2a30bcef2d77',
             stoch: '8db476d174f1',
             sub: 'c4df24876018',
-            ts: '90e65faf6643'
+            sum: '5aaf1463256d',
+            swma: '9eeb0e0976c6',
+            tr: '768ef0e4cf90',
+            ts: '90e65faf6643',
+            tsi: '691a861e8ddf',
+            tstf: '1c20cc2947a6',
+            vwma: '70e3422039e5',
+            wma: 'ed0773944948',
+            wpr: 'b66c7b1bfc92'
         }],
         ['script_engine.ts', {
             DEF_LIMIT: '5319ade97f95', init_state: '6d4e41dcf9d2', limit: 'ea48c4491cf4', start: '4c18f02b860e', step: '53454800e827'
