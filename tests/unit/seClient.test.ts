@@ -196,7 +196,7 @@ describe('selective indicator edits', () => {
                 return {}
             })
         }
-        const scriptHub = { iScripts: { SMA: { builtIn: true, propsMeta: [{ name: 'length', type: 'integer', def: 10 }] } } }
+        const scriptHub = { iScripts: { SMA: { propsMeta: [{ name: 'length', type: 'integer', def: 10 }] } } }
         const client = new SeClient('edits', { ww, scriptHub, update: vi.fn() })
         client.setRefs({ mainOv: main, panes: () => panes, allOverlays: () => [] }, { tf: 60 })
         return { client, ww, panes, main, scripts }

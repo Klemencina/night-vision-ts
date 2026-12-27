@@ -157,13 +157,12 @@ it('replies to every failed command and continues after indicator errors', async
     }
 })
 
-it('refuses reuse for as long as the worker lives once a custom indicator has run', async () => {
+it('refuses reuse for as long as the worker lives once it received a custom indicator', async () => {
+    // Other tests upload arbitrary libraries, so start a separate worker.
+    vi.resetModules()
+    await import('../../src/core/se/worker')
     const replies: any[] = []
     const post = vi.spyOn(self, 'postMessage').mockImplementation((message: any) => { replies.push(message) })
-    Object.assign(se, {
-        data: {}, map: {}, queue: [], delta_queue: [], update_queue: [],
-        tf: 60000, running: false, _restart: false, mods: {}, sett: {}, ranCustom: false
-    })
     let revision = 0
     const send = async (type: string, data: any) => {
         const id = `trust-${++revision}`
@@ -171,34 +170,30 @@ it('refuses reuse for as long as the worker lives once a custom indicator has ru
         await vi.waitFor(() => expect(replies.some(x => x.id === id)).toBe(true))
         return replies.find(x => x.id === id).data
     }
-    const library = (builtIn: boolean, safeOverlays = true) => send('upload-scripts', {
-        builtinsOnly: false, safeOverlays, prefabs: { Spline: {} },
-        iScripts: { EMA: { code: { update: 'Spline(close[0])' }, builtIn } }
+    const library = (drawingOnly: boolean) => send('upload-scripts', {
+        builtinsOnly: false, drawingOnly, prefabs: { Spline: {} },
+        iScripts: { EMA: { code: { update: 'Spline(close[0])' } } }
     })
-    const panes = (type?: string) => [{ uuid: 'pane', overlays: [], scripts: type ? [{ uuid: 'a', type, props: {} }] : [] }]
-    // Bypass the client, which would not send a request after custom code ran.
-    const reuse = async (type?: string) => {
+    const panes = () => [{ uuid: 'pane', overlays: [], scripts: [{ uuid: 'a', type: 'EMA', props: {} }] }]
+    // Bypass the client, which would not send these requests.
+    const reuse = async () => {
         const ohlcv = [[300000, 1, 1, 1, 1, 1]]
+        const history = () => ({ width: 6, values: new Float64Array(ohlcv[0]) })
+        const outputs = () => (self as any).paneStruct[0].overlays.map((ov: any) => ov.uuid)
         const { editable } = await send('upload-data', { meta: { tf: 60000, range: [] }, dss: { ohlcv } })
-        await send('exec-all-scripts', panes(type))
-        const { applied } = await send('edit-scripts', {
-            panes: panes('EMA'), keep: [], outputs: (self as any).paneStruct[0].overlays.map((ov: any) => ov.uuid),
-            history: { width: 6, values: new Float64Array(ohlcv[0]) }
-        })
-        return [editable, applied]
+        await send('exec-all-scripts', panes())
+        const edit = await send('edit-scripts', { panes: panes(), keep: [], outputs: outputs(), history: history() })
+        if (!edit.applied) await send('exec-all-scripts', panes())
+        const refresh = await send('update-data', { keep: ['a'], outputs: outputs(), history: history() })
+        return [editable, edit.applied, !!refresh?.applied]
     }
     try {
         await library(true)
-        expect(await reuse('EMA')).toEqual([true, true])
-        await library(true, false)
-        expect(await reuse('EMA')).toEqual([false, false])
-        // Registered only: the incoming edit would be its first run.
+        expect(await reuse()).toEqual([true, true, true])
         await library(false)
-        expect(await reuse()).toEqual([true, false])
-        expect(se.ranCustom).toBe(false)
-        await send('exec-all-scripts', panes('EMA'))
+        expect(await reuse()).toEqual([false, false, false])
         await library(true)
-        expect(await reuse('EMA')).toEqual([false, false])
+        expect(await reuse()).toEqual([false, false, false])
     } finally {
         post.mockRestore()
     }

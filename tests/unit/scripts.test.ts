@@ -18,7 +18,7 @@ const indicator = (name: string) => `// Navy ~ 0.2-lite
 [UPDATE]
 Spline(close[0])`
 
-describe('script provenance sent to the worker', () => {
+describe('custom script limits sent to the worker', () => {
     const id = 'provenance'
     const setup = () => {
         const scripts = instance(id)
@@ -34,17 +34,15 @@ describe('script provenance sent to the worker', () => {
         WebWork.release(id)
     })
 
-    it('marks definitions by their source position and never by name', async () => {
+    it('allows custom overlays but no custom indicator, whatever its name or position', async () => {
         const upload = setup()
-        const bundled = await upload()
-        expect(bundled).toMatchObject({ builtinsOnly: true, safeOverlays: true })
-        expect(Object.values(bundled.iScripts).every((x: any) => x.builtIn)).toBe(true)
-
-        const custom = await upload(indicator('EMA'), indicator('Mine'), overlay('PriceMarker'))
-        expect(custom).toMatchObject({ builtinsOnly: false, safeOverlays: true })
-        expect(custom.iScripts.EMA.builtIn).toBe(false)
-        expect(custom.iScripts.Mine.builtIn).toBe(false)
-        expect(custom.iScripts.SMA.builtIn).toBe(true)
+        expect(await upload()).toMatchObject({ builtinsOnly: true, drawingOnly: true })
+        expect(await upload(overlay('PriceMarker'), overlay('PriceLevel')))
+            .toMatchObject({ builtinsOnly: false, drawingOnly: true })
+        for (const srcs of [
+            [indicator('Mine')], [indicator('EMA')], [indicator('EMA'), overlay('PriceMarker')],
+            [`${overlay('PriceMarker')}\n${indicator('Mine')}`]
+        ]) expect((await upload(...srcs)).drawingOnly).toBe(false)
     })
 
     it.each([
@@ -58,9 +56,9 @@ describe('script provenance sent to the worker', () => {
         ['prototype setter', '__proto__']
     ])('requires full runs for a custom overlay using a %s', async (_, name) => {
         const upload = setup()
-        expect((await upload(overlay(name))).safeOverlays).toBe(false)
-        expect((await upload(overlay('PriceMarker'), overlay(name))).safeOverlays).toBe(false)
-        expect((await upload(overlay('PriceMarker'))).safeOverlays).toBe(true)
-        expect((await upload()).safeOverlays).toBe(true)
+        expect((await upload(overlay(name))).drawingOnly).toBe(false)
+        expect((await upload(overlay('PriceMarker'), overlay(name))).drawingOnly).toBe(false)
+        expect((await upload(overlay('PriceMarker'))).drawingOnly).toBe(true)
+        expect((await upload()).drawingOnly).toBe(true)
     })
 })

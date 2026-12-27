@@ -3090,7 +3090,7 @@ async function openCustomPage(t) {
         }
         window.outputs = chart => chart.hub.allOverlays().filter(ov => ov.prod)
         window.outputValues = chart =>
-            JSON.stringify(window.outputs(chart).map(ov => [ov.prod, ov.type, ov.data]))
+            JSON.stringify(window.outputs(chart).map(ov => [ov.prod, ov.type, ov.props, ov.settings, ov.data]))
         window.matchesFresh = async (chart, scripts, marker) => {
             const { panes } = chart.hub.data
             const data = window.customData(chart.hub.mainOv.data.map(row => row.slice()), [], marker)
@@ -3106,71 +3106,68 @@ async function openCustomPage(t) {
 
 const fullRun = 'upload-data,exec-all-scripts'
 
-for (const kind of ['overlay', 'unused']) {
-    for (const writer of kind === 'overlay' ? ['draw code', 'page'] : ['page']) {
-        test(`reuse with a custom ${kind} replaces every row written by the ${writer}`, async t => {
-            const page = await openCustomPage(t)
-            const results = await page.evaluate(async ({ kind, writer }) => {
-                const scripts = [window.customScripts[kind]]
-                const marker = kind === 'overlay'
-                const rows = window.sampleRows(1500)
-                const { chart, run } = await window.openCustom(scripts, window.customData(rows, undefined, marker))
-                const revise = () => {
-                    const row = rows.at(-1).slice()
-                    row[4] += 2
-                    return [...rows.slice(0, -1), row]
-                }
-                let added
-                const operations = {
-                    data: () => { chart.data = window.customData(revise(), undefined, marker) },
-                    series: () => chart.setSeries(revise()),
-                    colors: () => { chart.colors = { grid: '#aaaabb' } },
-                    edit: () => chart.updateIndicator(0, 's0', { props: { length: 9 } }),
-                    add: async () => { added = await chart.addIndicator(0, { type: 'EMA', props: { length: 7 } }) },
-                    remove: () => chart.removeIndicator(0, added)
-                }
-                const results = []
-                for (const [name, operation] of Object.entries(operations)) {
-                    // Row 100 is outside the view and long before the live tail.
-                    let written = 0
-                    const write = hub => {
-                        for (const ov of hub.allOverlays()) {
-                            if (ov.prod && ov.data[100]) { ov.data[100][1] = -55; written++ }
-                        }
-                    }
-                    if (writer === 'page') write(chart.hub)
-                    else {
-                        window.onMarkerDraw = write
-                        chart.update()
-                        await new Promise(resolve => setTimeout(resolve, 100))
-                        window.onMarkerDraw = undefined
-                    }
-                    const before = window.outputs(chart)
-                    const ids = new Set(before.map(ov => ov.uuid))
-                    const old = new Set(before.flatMap(ov => ov.data))
-                    const calls = await run(operation)
-                    const after = window.outputs(chart)
-                    results.push({
-                        name, calls, written: written > 0,
-                        reused: after.some(ov => ids.has(ov.uuid) || ov.data.some(row => old.has(row))),
-                        same: await window.matchesFresh(chart, scripts, marker)
-                    })
-                }
-                chart.destroy()
-                return results
-            }, { kind, writer })
-            const expected = { data: 'update-data', series: 'update-data', colors: 'update-data' }
-            for (const { name, ...result } of results) {
-                assert.deepEqual(result, {
-                    calls: expected[name] || 'edit-scripts', written: true, reused: false, same: true
-                }, name)
+for (const writer of ['draw code', 'page']) {
+    test(`reuse with a custom overlay replaces every row written by the ${writer}`, async t => {
+        const page = await openCustomPage(t)
+        const results = await page.evaluate(async writer => {
+            const scripts = [window.customScripts.overlay]
+            const rows = window.sampleRows(1500)
+            const { chart, run } = await window.openCustom(scripts, window.customData(rows, undefined, true))
+            const revise = () => {
+                const row = rows.at(-1).slice()
+                row[4] += 2
+                return [...rows.slice(0, -1), row]
             }
-            assert.equal(results.length, 6)
-        })
-    }
+            let added
+            const operations = {
+                data: () => { chart.data = window.customData(revise(), undefined, true) },
+                series: () => chart.setSeries(revise()),
+                colors: () => { chart.colors = { grid: '#aaaabb' } },
+                edit: () => chart.updateIndicator(0, 's0', { props: { length: 9 } }),
+                add: async () => { added = await chart.addIndicator(0, { type: 'EMA', props: { length: 7 } }) },
+                remove: () => chart.removeIndicator(0, added)
+            }
+            const results = []
+            for (const [name, operation] of Object.entries(operations)) {
+                // Row 100 is outside the view and long before the live tail.
+                let written = 0
+                const write = hub => {
+                    for (const ov of hub.allOverlays()) {
+                        if (ov.prod && ov.data[100]) { ov.data[100][1] = -55; written++ }
+                    }
+                }
+                if (writer === 'page') write(chart.hub)
+                else {
+                    window.onMarkerDraw = write
+                    chart.update()
+                    await new Promise(resolve => setTimeout(resolve, 100))
+                    window.onMarkerDraw = undefined
+                }
+                const before = window.outputs(chart)
+                const ids = new Set(before.map(ov => ov.uuid))
+                const old = new Set(before.flatMap(ov => ov.data))
+                const calls = await run(operation)
+                const after = window.outputs(chart)
+                results.push({
+                    name, calls, written: written > 0,
+                    reused: after.some(ov => ids.has(ov.uuid) || ov.data.some(row => old.has(row))),
+                    same: await window.matchesFresh(chart, scripts, true)
+                })
+            }
+            chart.destroy()
+            return results
+        }, writer)
+        const expected = { data: 'update-data', series: 'update-data', colors: 'update-data' }
+        for (const { name, ...result } of results) {
+            assert.deepEqual(result, {
+                calls: expected[name] || 'edit-scripts', written: true, reused: false, same: true
+            }, name)
+        }
+        assert.equal(results.length, 6)
+    })
 }
 
-test('a replaced built-in that first runs in an edit is never mistaken for the shipped one', async t => {
+test('a replaced built-in is never mistaken for the shipped one, before or after it runs', async t => {
     const page = await openCustomPage(t)
     const result = await page.evaluate(async () => {
         const scripts = [window.customScripts.ema]
@@ -3190,7 +3187,6 @@ test('a replaced built-in that first runs in an edit is never mistaken for the s
         ]
         const doubled = window.outputs(chart).find(ov => ov.prod === ema).data
             .every((row, i) => row[1] === chart.hub.mainOv.data[i][4] * 2)
-        // The custom code has now run, so this worker cannot be trusted again.
         calls.push(await step(() => chart.removeIndicator(0, ema)))
         calls.push(await step(edit(9)), await step(recolor('#aaaabb')))
         calls.push(await step(() => chart.setSeries(window.sampleRows(200))))
@@ -3205,21 +3201,20 @@ test('a replaced built-in that first runs in an edit is never mistaken for the s
         other.chart.destroy()
         return { calls, doubled, same, separate }
     })
-    assert.deepEqual(result.calls, [
-        'edit-scripts', fullRun,
-        fullRun, fullRun, fullRun, fullRun, fullRun, fullRun
-    ])
+    // The worker that received the custom indicator is never trusted again.
+    assert.deepEqual(result.calls, Array(8).fill(fullRun))
     assert.equal(result.doubled, true)
     assert.ok(result.same.every(Boolean), JSON.stringify(result.same))
     assert.equal(result.separate, 'edit-scripts')
 })
 
-test('an active custom indicator and unsafe overlay names keep full runs', async t => {
+test('custom indicators, used or not, and unsafe overlay names keep full runs', async t => {
     const page = await openCustomPage(t)
     const calls = await page.evaluate(async () => {
         const result = []
         const rename = name => ({ code: window.customScripts.overlay.code.replace('PriceMarker', name) })
         for (const [script, types] of [
+            [window.customScripts.unused, ['SMA']],
             [window.customScripts.unused, ['SMA', 'Unused']],
             [window.customScripts.ema, ['SMA', 'EMA']],
             [rename('Spline'), ['SMA']],
@@ -3233,7 +3228,7 @@ test('an active custom indicator and unsafe overlay names keep full runs', async
         }
         return result
     })
-    assert.deepEqual(calls, Array(10).fill(fullRun))
+    assert.deepEqual(calls, Array(12).fill(fullRun))
 })
 
 test('replacing the script list or the worker starts from a full run', async t => {
@@ -3244,7 +3239,7 @@ test('replacing the script list or the worker starts from a full run', async t =
         const edit = length => () => chart.updateIndicator(0, 's0', { props: { length } })
         const calls = [await run(edit(8))]
         const same = []
-        for (const [i, scripts] of [[], [overlay], [window.customScripts.ema], [overlay]].entries()) {
+        for (const [i, scripts] of [[], [overlay], []].entries()) {
             window.outputs(chart)[1].data[50][1] = -55
             calls.push(await run(() => { chart.scripts = scripts }), await run(edit(9 + i)))
             same.push(await window.matchesFresh(chart, scripts.length ? scripts : [overlay], true))
@@ -3272,7 +3267,7 @@ test('replacing the script list or the worker starts from a full run', async t =
         return { calls, same, restarted, abandoned: await abandoned }
     })
     const reload = `upload-scripts,${fullRun}`
-    assert.deepEqual(result.calls, ['edit-scripts', ...Array(4).fill([reload, 'edit-scripts']).flat()])
+    assert.deepEqual(result.calls, ['edit-scripts', ...Array(3).fill([reload, 'edit-scripts']).flat()])
     assert.ok(result.same.every(Boolean), JSON.stringify(result.same))
     assert.deepEqual(result.restarted, [reload, 'edit-scripts'])
     assert.equal(result.abandoned, 'AbortError')
@@ -3378,32 +3373,57 @@ test('a tail refresh publishes dataset size before resolving and respects shorte
     ])
 })
 
-test('repeated edits with registered custom scripts keep the shipped lookback checks', async t => {
+test('repeated edits with a registered custom overlay keep the shipped lookback checks', async t => {
+    const page = await openCustomPage(t)
+    const result = await page.evaluate(async () => {
+        const scripts = [window.customScripts.overlay]
+        const data = window.customData(window.sampleRows(360), ['MOM', 'ATR', 'SMA'], true)
+        const { chart, run } = await window.openCustom(scripts, data)
+        const calls = []
+        const wrong = []
+        for (const length of [50, 12, '9', '100', 10, 12, 12.5, 11, 14]) {
+            calls.push(await run(() => chart.updateIndicator(0, 's0', { props: { length } }).catch(() => {})))
+            if (length !== 12.5 && !await window.matchesFresh(chart, scripts, true)) wrong.push(length)
+        }
+        chart.destroy()
+        return { calls, wrong }
+    })
+    const edit = 'edit-scripts'
+    assert.deepEqual(result, {
+        calls: [edit, edit, fullRun, fullRun, fullRun, edit, fullRun, fullRun, edit], wrong: []
+    })
+})
+
+test('a data assignment overlapping an edit never leaves fields from the replaced indicator', async t => {
     const page = await openCustomPage(t)
     const results = await page.evaluate(async () => {
-        // The replacement declares no length, so its props cannot vouch for one.
-        const momentum = { code: window.customScripts.ema.code.replace('name=EMA', 'name=MOM')
-            .replace('[UPDATE]', "prop('other', { type: 'color', def: 'red' })\n[UPDATE]") }
+        // This EMA sets no colour or precision, so stale ones would show.
+        const { overlay, ema } = window.customScripts
+        const target = { type: 'EMA' }
+        const overlaps = {
+            edit: chart => chart.updateIndicator(0, 's0', target),
+            batch: chart => chart.batch(b => b.updateIndicator(0, 's0', target)),
+            'in place': async chart => { chart.hub.panes()[0].scripts[0].type = 'EMA' }
+        }
         const results = []
-        for (const [name, script] of Object.entries({ ...window.customScripts, momentum })) {
-            const marker = name === 'overlay'
-            const data = window.customData(window.sampleRows(360), ['MOM', 'ATR', 'SMA'], marker)
-            const { chart, run } = await window.openCustom([script], data)
-            const calls = []
-            const wrong = []
-            for (const length of [50, 12, '9', '100', 10, 12, 12.5, 11, 14]) {
-                const edit = () => chart.updateIndicator(0, 's0', { props: { length } }).catch(() => {})
-                calls.push(await run(edit))
-                if (length !== 12.5 && !await window.matchesFresh(chart, [script], marker)) wrong.push(length)
+        for (const scripts of [[overlay, ema], [overlay]]) {
+            for (const [name, overlap] of Object.entries(overlaps)) {
+                const rows = window.sampleRows(200)
+                const { chart, run } = await window.openCustom(scripts, window.customData(rows, undefined, true))
+                await run(() => {
+                    chart.data = window.customData(rows, undefined, true)
+                    return overlap(chart)
+                })
+                // A verified refresh keeps the definitions it was sent for, so an
+                // in-place change to a shipped type applies on the next call.
+                if (name === 'in place' && scripts.length === 1) await run(() => chart.updateIndicator(0, 's1', {}))
+                const custom = window.outputs(chart)[0].data.at(-1)[1] === rows.at(-1)[4] * 2
+                results.push({ name, custom, same: await window.matchesFresh(chart, scripts, true) })
+                chart.destroy()
             }
-            results.push({ name, calls, wrong })
-            chart.destroy()
         }
         return results
     })
-    const edit = 'edit-scripts'
-    const checked = [edit, edit, fullRun, fullRun, fullRun, edit, fullRun, fullRun, edit]
-    assert.deepEqual(results, ['overlay', 'unused', 'ema', 'momentum'].map(name => ({
-        name, calls: name === 'momentum' ? Array(9).fill(fullRun) : checked, wrong: []
-    })))
+    assert.deepEqual(results, [true, false].flatMap(custom =>
+        ['edit', 'batch', 'in place'].map(name => ({ name, custom, same: true }))))
 })

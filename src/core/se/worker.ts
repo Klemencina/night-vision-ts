@@ -71,13 +71,9 @@ function complete(e: WorkerMessage, type: string): void {
 // can supply live environments. Errors and other commands break the chain.
 let editRevision: number | undefined
 
-// Custom code never runs unless its indicator is active. Check the incoming
-// scripts too, as an edit can be the first to use a replaced definition.
-function reusable(panes: any[] = []): boolean {
-    const { safeOverlays, iScripts } = (self as any).scriptLib
-    return !!safeOverlays && !se.ranCustom && panes.every(pane =>
-        (pane.scripts || []).every((s: any) => iScripts[s.type]?.builtIn))
-}
+// Custom indicators can change anything in this worker. Once a library may
+// have run one, never reuse results again, even after it is replaced.
+let reusable = true
 
 async function handleMessage(e: WorkerMessage): Promise<void> {
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
@@ -85,6 +81,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
     switch (e.data.type) {
         case 'upload-scripts':
             ;(self as any).scriptLib = e.data.data
+            reusable &&= !!e.data.data.drawingOnly
             self.postMessage({ type: 'upload-scripts-done', id: e.data.id, data: {} })
             break
         case 'send-meta-info':
@@ -101,7 +98,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
                 se.data[id] = new DatasetWW(id, data) as any
             }
             se.recalc_size()
-            const editable = reusable() &&
+            const editable = reusable && !!(self as any).scriptLib.drawingOnly &&
                 !Object.keys(se.mods).length && Object.keys(se.data).length === 1
             se.send('data-uploaded', { editable }, e.data.id)
             break
@@ -121,8 +118,7 @@ async function handleMessage(e: WorkerMessage): Promise<void> {
             const { panes, keep, history, outputs } = e.data.data
             const known = new Set(outputs)
             const rows = se.data.ohlcv?.data as number[][] | undefined
-            const ready = current && reusable(panes) &&
-                rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
+            const ready = current && reusable && rows && se.iter === rows.length - 1 && se.t === rows.at(-1)?.[0] &&
                 keep.every((id: string) => se.map[id]?.env?.shared === se.shared) &&
                 (self as any).paneStruct.every((pane: any) =>
                     (pane.overlays || []).every((ov: any) => known.has(ov.uuid)))

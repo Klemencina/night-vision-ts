@@ -7,7 +7,7 @@ import type { PropMeta } from '../navy/parserInd'
 import type { OverlayUpdate } from './script_engine'
 
 interface Chart {
-    scriptHub?: { iScripts: Record<string, { builtIn?: boolean; propsMeta?: PropMeta[] }> }
+    scriptHub?: { iScripts: Record<string, { propsMeta?: PropMeta[] }> }
     ww: WebWork | null
     range?: any
     update: (type?: string, opts?: any) => void
@@ -71,9 +71,8 @@ function scriptKeys(panes: Pane[], hub: Chart['scriptHub'], bars: number): Map<s
             if (!validId(uuid) || keys.has(uuid) || !type ||
                 !independent.has(type) || 'overlay' in script) return
             if (!simpleOptions(props) || !simpleOptions(settings, true)) return
-            // A custom definition can reuse a shipped name with other props.
-            const { builtIn, propsMeta: meta } = hub?.iScripts[type] || {}
-            if (!builtIn || !props || !meta?.length || !safeLookbacks(meta, props, bars)) return
+            const meta = hub?.iScripts[type]?.propsMeta
+            if (!props || !meta?.length || !safeLookbacks(meta, props, bars)) return
             keys.set(uuid, JSON.stringify([pane.uuid, type, props, settings]))
         }
     }
