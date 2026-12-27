@@ -156,3 +156,47 @@ it('replies to every failed command and continues after indicator errors', async
         pause.mockRestore()
     }
 })
+
+it('refuses a failed batch edit so the client can run the original calculation', async () => {
+    const replies: any[] = []
+    const post = vi.spyOn(self, 'postMessage').mockImplementation((message: any) => { replies.push(message) })
+    Object.assign(se, {
+        data: {}, map: {}, queue: [], delta_queue: [], update_queue: [],
+        tf: 60000, running: false, _restart: false, mods: {}, sett: {}
+    })
+    const rows = [[300000, 1, 1, 1, 1, 1], [360000, 2, 2, 2, 2, 1]]
+    const pane = (...types: string[]) => [{ uuid: 'pane', overlays: [], scripts: types.map((type, i) => ({
+        uuid: `s${i}`, type, props: {}
+    })) }]
+    let revision = 0
+    const send = async (type: string, data: any) => {
+        const id = `edit-${++revision}`
+        self.onmessage!({ data: { type, id, revision, data } } as MessageEvent)
+        await vi.waitFor(() => expect(replies.some(x => x.id === id)).toBe(true))
+        return replies.find(x => x.id === id)
+    }
+    const outputs = () => replies.filter(x => x.type === 'overlay-data').at(-1).data[0].overlays
+    const edit = (fresh: boolean) => send('edit-scripts', {
+        panes: pane('Close', 'Broken'), keep: ['s0'], fresh, outputs: outputs().map((ov: any) => ov.uuid),
+        history: { width: 6, values: new Float64Array(rows.flat()) }
+    })
+    const run = async () => {
+        await send('upload-data', { meta: { tf: 60000, range: [] }, dss: { ohlcv: structuredClone(rows) } })
+        return send('exec-all-scripts', pane('Close'))
+    }
+    try {
+        await send('upload-scripts', { builtinsOnly: true, prefabs: { Spline: {} }, iScripts: {
+            Close: { code: { update: 'Spline(close[0])' } },
+            Broken: { code: { update: 'throw new RangeError("Indicator failed")' } }
+        } })
+        await run()
+        expect(await edit(true)).toMatchObject({ type: 'edit-scripts-done', data: { applied: false } })
+        // The next command starts over instead of trusting a partial edit.
+        expect(await edit(true)).toMatchObject({ data: { applied: false } })
+        await run()
+        expect(outputs()[0].data).toEqual([[300000, 1], [360000, 2]])
+        expect(await edit(false)).toMatchObject({ type: 'command-error', error: { message: 'Indicator failed' } })
+    } finally {
+        post.mockRestore()
+    }
+})

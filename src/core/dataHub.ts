@@ -188,7 +188,7 @@ class DataHub {
     }
 
     // Load indicator scripts
-    async loadScripts(exec: boolean = false, edit = false): Promise<void> {
+    async loadScripts(exec: boolean = false, edit: boolean | 'batch' = false): Promise<void> {
         for (var pane of this.data.panes || []) {
             var scriptId = 0
             pane.scripts = pane.scripts || []

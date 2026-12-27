@@ -215,7 +215,7 @@ class SeClient {
         return pending.size === 0 || pending.size === base.rows.size
     }
 
-    async uploadAndExec(edit = false): Promise<void> {
+    async uploadAndExec(edit: boolean | 'batch' = false): Promise<void> {
         const base = this.editBase
         this.editBase = undefined
         const hasScripts = this.hub?.panes().some((pane: Pane) => pane.scripts?.length)
@@ -246,23 +246,28 @@ class SeClient {
         }
         // Skip packing on an obvious symbol switch. The worker still checks
         // the entire prefix by value before changing any script state.
-        const sameSeries = !edit && base && keys && base.layout === layout && keep.length === keys.size &&
+        const sameSeries = edit !== true && base && keys && base.layout === layout && keep.length === keys.size &&
             (main.type === 'Candles' || main.type === 'CandlesPlus') &&
             base.first.every((v, i) => Object.is(v, first[i])) && this.outputsMatch(base)
+        // Batches with the same scripts and layout keep the tail path above.
+        const fresh = edit === 'batch' && !!base && keep.length > 0 &&
+            (base.layout !== layout || keep.length < keys!.size)
+        const selective = edit === true || fresh
         const history = ww && keys && base && base.revision === revision &&
-            base.tf === tf && base.precision === precision && (edit ? base.main === main.uuid : sameSeries) &&
+            base.tf === tf && base.precision === precision && (selective ? base.main === main.uuid : sameSeries) &&
             packRows(main.data, 1)
-        if (history && base && !edit && ww) {
+        if (history && base && !selective && ww) {
             const result = await ww.exec('update-data', { history, keep, outputs: [...base.rows.keys()] })
             if (!result?.applied) return this.uploadAndExec()
         } else if (history && base && keys && ww) {
             this.retainedRows = base.rows
             try {
                 const result = await ww.exec('edit-scripts', {
-                    panes: this.scriptList(), keep, history, outputs: [...base.rows.keys()]
+                    panes: this.scriptList(), keep, history, fresh, outputs: [...base.rows.keys()]
                 })
-                // The worker refused before touching any environment. Re-read
-                // the chart in case it changed while the request was pending.
+                // The worker refused before touching any environment, or a batch
+                // failed and needs the original full run. Re-read the chart in
+                // case it changed while the request was pending.
                 if (!result?.applied) return this.uploadAndExec()
             } finally {
                 this.retainedRows = undefined

@@ -683,6 +683,28 @@ describe('pane and overlay API queue', () => {
         } finally { chart.destroy() }
     })
 
+    it('offers verified reuse only to batches that keep the main candles', async () => {
+        const { chart, controller } = createChart()
+        const rows = [[0, 1, 2, 0, 1], [60000, 1, 2, 0, 1]] as [number, number, number, number, number][]
+        const spline = await chart.addOverlay(0, { type: 'Spline', data: [[0, 1]] })
+        const hint = async (edit: (batch: import('../../src/core/dataBatch').ChartBatch) => void) => {
+            controller.fullUpdate.mockClear()
+            await chart.batch(edit)
+            return (controller.fullUpdate.mock.calls[0][0] as { edit?: unknown }).edit
+        }
+        try {
+            expect(await hint(b => { b.addPane() })).toBe('batch')
+            expect(await hint(b => { b.addIndicator(0, { type: 'RSI' }) })).toBe('batch')
+            expect(await hint(b => { b.updateOverlay(0, spline, { data: [[0, 5]] }) })).toBe('batch')
+            expect(await hint(b => { b.addPane(); b.updateCandle([60000, 1, 2, 0, 2]) })).toBeUndefined()
+            expect(await hint(b => { b.addPane(); b.setSeries(rows) })).toBeUndefined()
+            expect(await hint(b => { b.addPane(); b.prependSeries([[-60000, 1, 2, 0, 1]]) })).toBeUndefined()
+            expect(await hint(b => { b.updateOverlay(0, 0, { type: 'CandlesPlus' }) })).toBeUndefined()
+            expect(await hint(b => { b.updateOverlay(0, 0, { data: rows }) })).toBeUndefined()
+            expect(await hint(b => { b.updateOverlay(0, spline, { main: true }) })).toBeUndefined()
+        } finally { chart.destroy() }
+    })
+
     it('discards failed batches and keeps subsequent queued updates working', async () => {
         const { chart, controller } = createChart()
         const original = chart.data
