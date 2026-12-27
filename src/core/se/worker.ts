@@ -77,6 +77,8 @@ let editRevision: number | undefined
 let customLoaded = false
 
 async function handleMessage(e: WorkerMessage): Promise<void> {
+    // Keep init() ordered with queued work without invalidating verified history.
+    if (e.data.type === 'scripts-ready') return complete(e, 'scripts-ready-done')
     const current = editRevision !== undefined && e.data.revision === editRevision + 1
     editRevision = undefined
     switch (e.data.type) {

@@ -32,7 +32,7 @@ async function createEngine(columns: boolean, change?: (lib: any) => void) {
     const { default: ColumnRun } = await import('../../src/core/se/columns')
     const { default: Utils } = await import('../../src/stuff/utils')
     const upload = vi.fn()
-    await Object.assign(Object.create(Scripts.prototype), { ww: { exec: upload } }).init()
+    await Object.assign(Object.create(Scripts.prototype), { ww: { exec: upload, revision: 0, libraryRevision: 0 } }).init()
     const lib = upload.mock.calls[0][1]
     change?.(lib)
     // Without the list all indicators are custom, and the original loop is used
